@@ -327,55 +327,72 @@ export async function exportToXMind(
 
 // 导出PDF格式
 export async function exportToPDF(
-  elementId: string,
+  content: string,
   modelName: string
 ): Promise<void> {
-  const element = document.getElementById(elementId);
-  if (!element) {
-    console.error('未找到报告元素');
-    return;
-  }
-  
-  // 使用html2canvas捕获内容
-  const canvas = await html2canvas(element, {
-    scale: 2,
-    useCORS: true,
-    logging: false,
-    backgroundColor: '#ffffff'
-  });
-  
-  const imgWidth = 210; // A4宽度(mm)
-  const pageHeight = 297; // A4高度(mm)
-  const imgHeight = (canvas.height * imgWidth) / canvas.width;
-  
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4'
   });
   
-  let heightLeft = imgHeight;
-  let position = 0;
+  const pageWidth = 210;
+  const pageHeight = 297;
+  const margin = 10;
+  const contentWidth = pageWidth - 2 * margin;
   
   // 添加标题页
   pdf.setFontSize(20);
-  pdf.text('测试需求分析报告', imgWidth / 2, 30, { align: 'center' });
+  pdf.text('测试需求分析报告', pageWidth / 2, 30, { align: 'center' });
   pdf.setFontSize(12);
-  pdf.text(`生成模型: ${modelName}`, imgWidth / 2, 45, { align: 'center' });
-  pdf.text(`生成时间: ${new Date().toLocaleString('zh-CN')}`, imgWidth / 2, 55, { align: 'center' });
+  pdf.text(`生成模型: ${modelName}`, pageWidth / 2, 45, { align: 'center' });
+  pdf.text(`生成时间: ${new Date().toLocaleString('zh-CN')}`, pageWidth / 2, 55, { align: 'center' });
   
-  // 添加内容
-  const imgData = canvas.toDataURL('image/png');
+  // 处理内容 - 简单的文本处理
+  const lines = content.split('\n');
+  let yPos = 20;
+  
   pdf.addPage();
-  pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-  heightLeft -= pageHeight;
+  pdf.setFontSize(10);
   
-  // 如果内容超过一页，分页处理
-  while (heightLeft > 0) {
-    position = heightLeft - imgHeight;
-    pdf.addPage();
-    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-    heightLeft -= pageHeight;
+  for (const line of lines) {
+    // 处理标题
+    if (line.startsWith('# ')) {
+      pdf.setFontSize(16);
+      pdf.text(line.replace('# ', ''), margin, yPos);
+      yPos += 8;
+      pdf.setFontSize(10);
+    } else if (line.startsWith('## ')) {
+      pdf.setFontSize(14);
+      pdf.text(line.replace('## ', ''), margin, yPos);
+      yPos += 6;
+      pdf.setFontSize(10);
+    } else if (line.startsWith('### ')) {
+      pdf.setFontSize(12);
+      pdf.text(line.replace('### ', ''), margin, yPos);
+      yPos += 5;
+      pdf.setFontSize(10);
+    } else if (line.trim()) {
+      // 普通文本，处理自动换行
+      const text = line.trim();
+      const splitText = pdf.splitTextToSize(text, contentWidth);
+      for (const part of splitText) {
+        if (yPos > pageHeight - margin) {
+          pdf.addPage();
+          yPos = 20;
+        }
+        pdf.text(part, margin, yPos);
+        yPos += 4;
+      }
+    } else {
+      yPos += 2; // 空行
+    }
+    
+    // 分页检查
+    if (yPos > pageHeight - margin) {
+      pdf.addPage();
+      yPos = 20;
+    }
   }
   
   // 保存PDF

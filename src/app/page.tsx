@@ -1,12 +1,14 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { 
   FileText, 
   Image as ImageIcon, 
@@ -25,11 +27,30 @@ import {
   Star,
   FileSpreadsheet,
   FileImage,
-  FileDown
+  FileDown,
+  History,
+  Trash2,
+  Eye,
+  RotateCcw,
+  Search,
+  CheckSquare,
+  Square,
+  ClipboardCheck,
+  Gavel
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText, type ModelConfig } from '@/lib/models';
+import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText } from '@/lib/models';
 import { exportToExcel, exportToXMind, exportToPDF, copyToClipboard } from '@/lib/export-utils';
+import { OUTPUT_OPTIONS, getDefaultOutputs, getOutputsByCategory } from '@/lib/output-config';
+import { 
+  initDB, 
+  saveReport, 
+  getAllReports, 
+  getReport, 
+  deleteReport, 
+  clearAllReports,
+  type ReportRecord 
+} from '@/lib/db';
 
 interface UploadedFile {
   file: File;
@@ -44,626 +65,897 @@ interface ModelResult {
   content: string;
   status: 'pending' | 'streaming' | 'completed' | 'error';
   error?: string;
+  qualityCheck?: string;
+  caseReview?: string;
 }
 
 export default function Home() {
+  // 文件上传状态
   const [documentFiles, setDocumentFiles] = useState<UploadedFile[]>([]);
   const [imageFiles, setImageFiles] = useState<UploadedFile[]>([]);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploading, setUploading] = useState(false);
+
+  // 模型选择状态
   const [selectedModels, setSelectedModels] = useState<string[]>(['doubao-seed-2-0-pro-260215']);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [progressText, setProgressText] = useState('');
+
+  // 输出物选择状态
+  const [selectedOutputs, setSelectedOutputs] = useState<string[]>(getDefaultOutputs());
+  
+  // 项目名称
+  const [projectName, setProjectName] = useState('');
+
+  // 分析结果状态
   const [modelResults, setModelResults] = useState<ModelResult[]>([]);
-  const [error, setError] = useState<string>('');
-  const [copied, setCopied] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState('');
+  const [analyzing, setAnalyzing] = useState(false);
 
-  // 处理文档上传（支持多文件）
-  const handleDocumentUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
+  // 历史记录状态
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyRecords, setHistoryRecords] = useState<ReportRecord[]>([]);
+  const [selectedRecord, setSelectedRecord] = useState<ReportRecord | null>(null);
 
-    const validExtensions = /\.(pdf|doc|docx|txt|md|markdown|zip|rar|7z)$/i;
-    const validFiles: UploadedFile[] = [];
-    const invalidFiles: string[] = [];
+  // 质量检查和评审状态
+  const [showQualityCheck, setShowQualityCheck] = useState(false);
+  const [showCaseReview, setShowCaseReview] = useState(false);
+  const [qualityChecking, setQualityChecking] = useState(false);
+  const [caseReviewing, setCaseReviewing] = useState(false);
 
-    files.forEach(file => {
-      if (validExtensions.test(file.name)) {
-        const isArchive = /\.(zip|rar|7z)$/i.test(file.name);
-        validFiles.push({ file, type: 'document', isArchive });
-      } else {
-        invalidFiles.push(file.name);
-      }
-    });
+  // 初始化数据库
+  useEffect(() => {
+    initDB().catch(console.error);
+    loadHistory();
+  }, []);
 
-    if (invalidFiles.length > 0) {
-      setError(`以下文件格式不支持: ${invalidFiles.join(', ')}`);
-    } else {
-      setError('');
+  // 加载历史记录
+  const loadHistory = async () => {
+    try {
+      const records = await getAllReports();
+      setHistoryRecords(records);
+    } catch (error) {
+      console.error('加载历史记录失败:', error);
     }
+  };
 
-    setDocumentFiles(prev => [...prev, ...validFiles]);
-    e.target.value = '';
-  }, []);
-
-  // 处理图片上传（支持多文件和压缩包）
-  const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
-
-    const validFiles: UploadedFile[] = [];
-    const invalidFiles: string[] = [];
-
-    files.forEach(file => {
-      if (file.type.startsWith('image/')) {
-        validFiles.push({
-          file,
-          preview: URL.createObjectURL(file),
-          type: 'image'
-        });
-      } else if (/\.(zip|rar|7z)$/i.test(file.name)) {
-        validFiles.push({
-          file,
-          type: 'image',
-          isArchive: true
-        });
-      } else {
-        invalidFiles.push(file.name);
-      }
-    });
-
-    if (invalidFiles.length > 0) {
-      setError(`以下文件格式不支持: ${invalidFiles.join(', ')}`);
-    } else {
-      setError('');
-    }
-
-    setImageFiles(prev => [...prev, ...validFiles]);
-    e.target.value = '';
-  }, []);
-
-  // 移除文档
-  const removeDocument = useCallback((index: number) => {
-    setDocumentFiles(prev => {
-      const newFiles = [...prev];
-      newFiles.splice(index, 1);
-      return newFiles;
-    });
-  }, []);
-
-  // 移除图片
-  const removeImage = useCallback((index: number) => {
-    setImageFiles(prev => {
-      const newFiles = [...prev];
-      if (newFiles[index].preview) {
-        URL.revokeObjectURL(newFiles[index].preview!);
-      }
-      newFiles.splice(index, 1);
-      return newFiles;
-    });
-  }, []);
-
-  // 清空所有文档
-  const clearDocuments = useCallback(() => {
-    setDocumentFiles([]);
-  }, []);
-
-  // 清空所有图片
-  const clearImages = useCallback(() => {
-    imageFiles.forEach(img => {
-      if (img.preview) URL.revokeObjectURL(img.preview);
-    });
-    setImageFiles([]);
-  }, [imageFiles]);
-
-  // 切换模型选择
-  const toggleModel = useCallback((modelId: string) => {
-    setSelectedModels(prev => {
-      if (prev.includes(modelId)) {
-        return prev.filter(id => id !== modelId);
-      } else {
-        return [...prev, modelId];
-      }
-    });
-  }, []);
-
-  // 确定测试模式
+  // 测试模式识别
   const getTestMode = useCallback(() => {
-    const hasDocuments = documentFiles.length > 0;
+    const hasDocs = documentFiles.length > 0;
     const hasImages = imageFiles.length > 0;
     
-    if (hasDocuments && hasImages) return 'UI+接口混合测试';
-    if (hasDocuments) return '纯接口测试';
+    if (hasDocs && hasImages) return 'UI+接口混合测试';
     if (hasImages) return '纯UI功能测试';
+    if (hasDocs) return '纯接口测试';
     return '通用默认模式';
   }, [documentFiles, imageFiles]);
 
-  // 开始分析
-  const startAnalysis = useCallback(async () => {
-    if (documentFiles.length === 0 && imageFiles.length === 0) {
-      setError('请至少上传一个文件（文档或图片）');
-      return;
-    }
-
-    if (selectedModels.length === 0) {
-      setError('请至少选择一个模型');
-      return;
-    }
-
-    setIsAnalyzing(true);
-    setProgress(0);
-    setProgressText('准备分析...');
-    setError('');
-    
-    // 初始化所有模型的结果
-    const initialResults: ModelResult[] = selectedModels.map(modelId => ({
-      modelId,
-      modelName: getModelConfig(modelId)?.name || modelId,
-      content: '',
-      status: 'pending'
+  // 文件上传处理
+  const handleDocumentUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    const newFiles = files.map(file => ({
+      file,
+      type: 'document' as const,
+      isArchive: file.name.endsWith('.zip') || file.name.endsWith('.rar') || file.name.endsWith('.7z'),
     }));
-    setModelResults(initialResults);
+    setDocumentFiles(prev => [...prev, ...newFiles]);
+    e.target.value = '';
+  }, []);
+
+  const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    const newFiles: UploadedFile[] = files.map(file => ({
+      file,
+      type: 'image' as const,
+      preview: URL.createObjectURL(file),
+      isArchive: file.name.endsWith('.zip') || file.name.endsWith('.rar') || file.name.endsWith('.7z'),
+    }));
+    setImageFiles(prev => [...prev, ...newFiles]);
+    e.target.value = '';
+  }, []);
+
+  const removeDocument = useCallback((index: number) => {
+    setDocumentFiles(prev => prev.filter((_, i) => i !== index));
+  }, []);
+
+  const removeImage = useCallback((index: number) => {
+    setImageFiles(prev => {
+      const newFiles = prev.filter((_, i) => i !== index);
+      prev.forEach((f, i) => {
+        if (i === index && f.preview) URL.revokeObjectURL(f.preview);
+      });
+      return newFiles;
+    });
+  }, []);
+
+  const clearDocuments = useCallback(() => setDocumentFiles([]), []);
+  const clearImages = useCallback(() => setImageFiles([]), []);
+
+  // 模型选择处理
+  const toggleModel = useCallback((modelId: string) => {
+    setSelectedModels(prev => 
+      prev.includes(modelId) 
+        ? prev.filter(id => id !== modelId)
+        : [...prev, modelId]
+    );
+  }, []);
+
+  // 输出物选择处理
+  const toggleOutput = useCallback((outputId: string) => {
+    setSelectedOutputs(prev => {
+      const option = OUTPUT_OPTIONS.find(o => o.id === outputId);
+      if (option?.required) return prev; // 必选项不能取消
+      
+      return prev.includes(outputId)
+        ? prev.filter(id => id !== outputId)
+        : [...prev, outputId];
+    });
+  }, []);
+
+  // 上传文件到存储
+  const uploadFiles = async (): Promise<{ documentUrls: string[]; imageUrls: string[] }> => {
+    setUploading(true);
+    setUploadProgress(0);
+
+    const formData = new FormData();
+    documentFiles.forEach(f => formData.append('documents', f.file));
+    imageFiles.forEach(f => formData.append('images', f.file));
 
     try {
-      const formData = new FormData();
-      
-      documentFiles.forEach((doc, index) => {
-        formData.append(`document_${index}`, doc.file);
-      });
-      formData.append('documentCount', documentFiles.length.toString());
-      
-      imageFiles.forEach((img, index) => {
-        formData.append(`image_${index}`, img.file);
-      });
-      formData.append('imageCount', imageFiles.length.toString());
-      formData.append('models', JSON.stringify(selectedModels));
-
-      setProgressText('上传文件中...');
-      setProgress(5);
-
-      const uploadResponse = await fetch('/api/upload', {
+      const response = await fetch('/api/upload', {
         method: 'POST',
         body: formData,
       });
 
-      if (!uploadResponse.ok) {
-        const errData = await uploadResponse.json();
-        throw new Error(errData.details || '文件上传失败');
+      const result = await response.json();
+      
+      if (!response.ok) {
+        throw new Error(result.error || '上传失败');
       }
 
-      const uploadData = await uploadResponse.json();
-      setProgress(20);
-      setProgressText('解析文档内容...');
+      setUploadProgress(100);
+      return {
+        documentUrls: result.documentUrls || [],
+        imageUrls: result.imageUrls || [],
+      };
+    } finally {
+      setUploading(false);
+    }
+  };
 
-      // 并行调用多个模型分析
-      setProgress(30);
-      setProgressText('AI 正在生成测试用例...');
+  // 开始分析
+  const startAnalysis = async () => {
+    if (selectedModels.length === 0) {
+      alert('请至少选择一个模型');
+      return;
+    }
 
-      // 为每个选中的模型发起并行请求
-      const analysisPromises = selectedModels.map(async (modelId, index) => {
-        // 更新状态为streaming
-        setModelResults(prev => prev.map(r => 
-          r.modelId === modelId ? { ...r, status: 'streaming' } : r
-        ));
+    setAnalyzing(true);
+    setModelResults(selectedModels.map(modelId => {
+      const config = getModelConfig(modelId);
+      return {
+        modelId,
+        modelName: config?.name || modelId,
+        content: '',
+        status: 'pending' as const,
+      };
+    }));
 
-        try {
-          const analyzeResponse = await fetch('/api/analyze', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              documentUrls: uploadData.documentUrls,
-              imageUrls: uploadData.imageUrls,
-              testMode: getTestMode(),
-              modelId: modelId,
-            }),
-          });
+    try {
+      // 上传文件
+      const { documentUrls, imageUrls } = await uploadFiles();
+      const testMode = getTestMode();
 
-          if (!analyzeResponse.ok) {
-            throw new Error('分析失败');
-          }
+      // 并行调用多个模型
+      const results = await Promise.all(
+        selectedModels.map(async (modelId) => {
+          const config = getModelConfig(modelId);
+          const result: ModelResult = {
+            modelId,
+            modelName: config?.name || modelId,
+            content: '',
+            status: 'streaming',
+          };
 
-          // 流式读取
-          const reader = analyzeResponse.body?.getReader();
-          const decoder = new TextDecoder();
-          let result = '';
+          try {
+            const response = await fetch('/api/analyze', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                documentUrls,
+                imageUrls,
+                testMode,
+                modelId,
+                selectedOutputs,
+                projectName,
+              }),
+            });
 
-          if (reader) {
+            if (!response.ok) {
+              throw new Error(`分析失败: ${response.status}`);
+            }
+
+            const reader = response.body?.getReader();
+            if (!reader) throw new Error('无法读取响应');
+
+            const decoder = new TextDecoder();
+            let content = '';
+
             while (true) {
               const { done, value } = await reader.read();
               if (done) break;
               
               const chunk = decoder.decode(value, { stream: true });
-              result += chunk;
+              content += chunk;
               
-              // 更新对应模型的结果
-              setModelResults(prev => prev.map(r => 
-                r.modelId === modelId ? { ...r, content: result } : r
-              ));
-              
-              // 更新总进度
-              setProgress(30 + (index + 1) / selectedModels.length * 65);
+              setModelResults(prev => 
+                prev.map(r => r.modelId === modelId ? { ...r, content } : r)
+              );
             }
+
+            result.content = content;
+            result.status = 'completed';
+
+            // 保存到历史记录
+            await saveReport({
+              projectName: projectName || '未命名项目',
+              testMode,
+              modelId,
+              modelName: result.modelName,
+              documentNames: documentFiles.map(f => f.file.name),
+              imageNames: imageFiles.map(f => f.file.name),
+              reportContent: content,
+            });
+            loadHistory();
+
+          } catch (error) {
+            result.status = 'error';
+            result.error = error instanceof Error ? error.message : '分析失败';
           }
 
-          // 标记完成
-          setModelResults(prev => prev.map(r => 
-            r.modelId === modelId ? { ...r, status: 'completed' } : r
-          ));
+          return result;
+        })
+      );
 
-        } catch (err) {
-          setModelResults(prev => prev.map(r => 
-            r.modelId === modelId ? { 
-              ...r, 
-              status: 'error', 
-              error: err instanceof Error ? err.message : '分析失败' 
-            } : r
-          ));
-        }
-      });
+      setModelResults(results);
+      if (results.length > 0) {
+        setActiveTab(results[0].modelId);
+      }
 
-      await Promise.all(analysisPromises);
-      setProgress(100);
-      setProgressText('分析完成！');
-
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '分析过程中发生错误');
+    } catch (error) {
+      console.error('Analysis error:', error);
+      alert('分析失败: ' + (error instanceof Error ? error.message : '未知错误'));
     } finally {
-      setIsAnalyzing(false);
+      setAnalyzing(false);
     }
-  }, [documentFiles, imageFiles, selectedModels, getTestMode]);
-
-  // 复制结果
-  const copyResult = useCallback(async (modelId: string, content: string) => {
-    const success = await copyToClipboard(content);
-    if (success) {
-      setCopied(modelId);
-      setTimeout(() => setCopied(null), 2000);
-    }
-  }, []);
-
-  // 导出Excel
-  const handleExportExcel = useCallback((modelName: string, content: string) => {
-    exportToExcel(content, modelName, getTestMode());
-  }, [getTestMode]);
-
-  // 导出XMind思维导图
-  const handleExportXMind = useCallback((modelName: string, content: string) => {
-    exportToXMind(content, modelName, getTestMode());
-  }, [getTestMode]);
-
-  // 导出PDF
-  const handleExportPDF = useCallback(async (modelName: string, reportId: string) => {
-    await exportToPDF(reportId, modelName);
-  }, []);
-
-  // 导出Markdown
-  const handleExportMarkdown = useCallback((modelName: string, content: string) => {
-    const blob = new Blob([content], { type: 'text/markdown' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `测试需求分析报告_${modelName}_${new Date().toISOString().slice(0, 10)}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }, []);
-
-  // 格式化文件大小
-  const formatFileSize = (bytes: number) => {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
   };
 
+  // 质量检查
+  const runQualityCheck = async () => {
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (!currentResult?.content) return;
+
+    setQualityChecking(true);
+    setShowQualityCheck(true);
+
+    try {
+      const response = await fetch('/api/quality-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportContent: currentResult.content,
+          modelId: activeTab,
+        }),
+      });
+
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('无法读取响应');
+
+      const decoder = new TextDecoder();
+      let content = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        
+        const chunk = decoder.decode(value, { stream: true });
+        content += chunk;
+        
+        setModelResults(prev =>
+          prev.map(r => r.modelId === activeTab ? { ...r, qualityCheck: content } : r)
+        );
+      }
+
+    } catch (error) {
+      console.error('Quality check error:', error);
+    } finally {
+      setQualityChecking(false);
+    }
+  };
+
+  // 用例评审
+  const runCaseReview = async () => {
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (!currentResult?.content) return;
+
+    setCaseReviewing(true);
+    setShowCaseReview(true);
+
+    try {
+      const response = await fetch('/api/case-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reportContent: currentResult.content,
+          modelId: activeTab,
+          documentInfo: `项目: ${projectName || '未命名'}\n测试模式: ${getTestMode()}`,
+        }),
+      });
+
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('无法读取响应');
+
+      const decoder = new TextDecoder();
+      let content = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        
+        const chunk = decoder.decode(value, { stream: true });
+        content += chunk;
+        
+        setModelResults(prev =>
+          prev.map(r => r.modelId === activeTab ? { ...r, caseReview: content } : r)
+        );
+      }
+
+    } catch (error) {
+      console.error('Case review error:', error);
+    } finally {
+      setCaseReviewing(false);
+    }
+  };
+
+  // 加载历史记录
+  const loadHistoryRecord = async (record: ReportRecord) => {
+    setSelectedRecord(record);
+    setModelResults([{
+      modelId: record.modelId,
+      modelName: record.modelName,
+      content: record.reportContent,
+      status: 'completed',
+      qualityCheck: record.qualityCheck,
+      caseReview: record.reviewReport,
+    }]);
+    setActiveTab(record.modelId);
+    setShowHistory(false);
+  };
+
+  // 删除历史记录
+  const deleteHistoryRecord = async (id: string) => {
+    if (confirm('确定删除此记录？')) {
+      await deleteReport(id);
+      loadHistory();
+    }
+  };
+
+  // 导出功能
+  const handleExportExcel = () => {
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (currentResult?.content) {
+      exportToExcel(currentResult.content, currentResult.modelName, getTestMode());
+    }
+  };
+
+  const handleExportXMind = () => {
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (currentResult?.content) {
+      exportToXMind(currentResult.content, currentResult.modelName, getTestMode());
+    }
+  };
+
+  const handleExportPDF = async () => {
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (currentResult?.content) {
+      await exportToPDF(currentResult.content, projectName || '测试报告');
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (currentResult?.content) {
+      const blob = new Blob([currentResult.content], { type: 'text/markdown' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${projectName || '测试报告'}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const handleCopy = async () => {
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (currentResult?.content) {
+      await copyToClipboard(currentResult.content);
+    }
+  };
+
+  const outputCategories = getOutputsByCategory();
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-950 dark:to-slate-900">
-      <div className="container mx-auto px-4 py-6 max-w-7xl">
-        {/* 标题区域 */}
-        <div className="text-center mb-6">
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white mb-1">
-            测试需求解析引擎
-          </h1>
-          <p className="text-slate-600 dark:text-slate-400 text-sm">
-            上传需求文档或UI原型图，多模型AI对比生成完整测试用例
-          </p>
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-900 dark:to-slate-800">
+      <div className="container mx-auto px-4 py-8">
+        {/* 标题栏 */}
+        <div className="flex items-center justify-between mb-8">
+          <div>
+            <h1 className="text-3xl font-bold text-slate-800 dark:text-white">
+              测试需求解析引擎
+            </h1>
+            <p className="text-slate-500 dark:text-slate-400 mt-2">
+              上传文档/图片，AI自动生成测试用例
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={() => setShowHistory(!showHistory)}
+            className="gap-2"
+          >
+            <History className="w-4 h-4" />
+            历史记录
+          </Button>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-          {/* 左侧：上传区域 + 模型选择 */}
-          <div className="xl:col-span-1 space-y-4">
+        {/* 历史记录面板 */}
+        {showHistory && (
+          <Card className="mb-6">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="text-lg">历史记录</CardTitle>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={loadHistory}>
+                  <RotateCcw className="w-4 h-4 mr-1" /> 刷新
+                </Button>
+                <Button 
+                  variant="destructive" 
+                  size="sm"
+                  onClick={() => {
+                    if (confirm('确定清空所有历史记录？')) {
+                      clearAllReports();
+                      loadHistory();
+                    }
+                  }}
+                >
+                  <Trash2 className="w-4 h-4 mr-1" /> 清空
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {historyRecords.length === 0 ? (
+                <p className="text-slate-500 text-center py-8">暂无历史记录</p>
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {historyRecords.map(record => (
+                    <div 
+                      key={record.id}
+                      className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800 rounded-lg"
+                    >
+                      <div className="flex-1">
+                        <div className="font-medium">{record.projectName}</div>
+                        <div className="text-sm text-slate-500">
+                          {record.modelName} · {record.testMode} · {new Date(record.createdAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="outline" onClick={() => loadHistoryRecord(record)}>
+                          <Eye className="w-4 h-4" />
+                        </Button>
+                        <Button size="sm" variant="destructive" onClick={() => deleteHistoryRecord(record.id)}>
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* 左侧：上传区域 + 配置 */}
+          <div className="space-y-4">
+            {/* 项目名称 */}
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm">项目名称</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Input
+                  placeholder="输入项目名称（可选）"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                />
+              </CardContent>
+            </Card>
+
             {/* 文档上传区 */}
-            <Card className="border-2 border-dashed border-slate-200 dark:border-slate-700">
-              <CardHeader className="py-3">
+            <Card>
+              <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <FileText className="w-4 h-4 text-primary" />
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-blue-500" />
                     需求/接口文档
                   </CardTitle>
                   {documentFiles.length > 0 && (
-                    <Button variant="ghost" size="sm" className="h-6 text-xs" onClick={clearDocuments}>
-                      清空
+                    <Button variant="ghost" size="sm" onClick={clearDocuments}>
+                      <X className="w-4 h-4" />
                     </Button>
                   )}
                 </div>
+                <CardDescription>
+                  支持 PDF、Word、TXT、Markdown、ZIP压缩包
+                </CardDescription>
               </CardHeader>
-              <CardContent className="pt-0">
+              <CardContent>
+                <label className="flex flex-col items-center justify-center w-full h-24 border-2 border-dashed rounded-lg cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
+                  <Upload className="w-6 h-6 text-slate-400 mb-2" />
+                  <span className="text-sm text-slate-500">点击或拖拽上传</span>
+                  <input type="file" multiple accept=".pdf,.doc,.docx,.txt,.md,.zip,.rar,.7z" className="hidden" onChange={handleDocumentUpload} />
+                </label>
                 {documentFiles.length > 0 && (
-                  <div className="space-y-1 mb-2 max-h-24 overflow-auto">
-                    {documentFiles.map((doc, index) => (
-                      <div key={index} className="flex items-center justify-between p-1.5 bg-primary/5 rounded text-xs">
-                        <div className="flex items-center gap-1 flex-1 min-w-0">
-                          {doc.isArchive ? <FileArchive className="w-3 h-3 text-amber-600" /> : <FileCheck className="w-3 h-3 text-green-600" />}
-                          <span className="truncate">{doc.file.name}</span>
-                          <span className="text-slate-400">({formatFileSize(doc.file.size)})</span>
-                        </div>
-                        <Button variant="ghost" size="sm" className="h-5 w-5 p-0" onClick={() => removeDocument(index)}>
+                  <div className="mt-3 space-y-1">
+                    {documentFiles.map((file, index) => (
+                      <div key={index} className="flex items-center justify-between text-sm p-2 bg-slate-50 dark:bg-slate-800 rounded">
+                        <span className="flex items-center gap-1 truncate">
+                          {file.isArchive ? <FileArchive className="w-4 h-4 text-amber-500" /> : <FileCheck className="w-4 h-4 text-green-500" />}
+                          {file.file.name}
+                        </span>
+                        <Button variant="ghost" size="sm" onClick={() => removeDocument(index)}>
                           <X className="w-3 h-3" />
                         </Button>
                       </div>
                     ))}
                   </div>
                 )}
-                <label className="flex flex-col items-center justify-center py-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded-lg transition-colors">
-                  <Upload className="w-6 h-6 text-slate-400 mb-1" />
-                  <span className="text-xs text-slate-600">点击选择文档（支持多选/压缩包）</span>
-                  <input type="file" className="hidden" accept=".pdf,.doc,.docx,.txt,.md,.markdown,.zip,.rar,.7z" multiple onChange={handleDocumentUpload} />
-                </label>
               </CardContent>
             </Card>
 
             {/* 图片上传区 */}
-            <Card className="border-2 border-dashed border-slate-200 dark:border-slate-700">
-              <CardHeader className="py-3">
+            <Card>
+              <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <ImageIcon className="w-4 h-4 text-primary" />
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-purple-500" />
                     UI原型图
                   </CardTitle>
                   {imageFiles.length > 0 && (
-                    <Button variant="ghost" size="sm" className="h-6 text-xs" onClick={clearImages}>清空</Button>
+                    <Button variant="ghost" size="sm" onClick={clearImages}>
+                      <X className="w-4 h-4" />
+                    </Button>
                   )}
                 </div>
+                <CardDescription>
+                  支持 PNG、JPG、JPEG、GIF、WebP、ZIP压缩包
+                </CardDescription>
               </CardHeader>
-              <CardContent className="pt-0">
+              <CardContent>
+                <label className="flex flex-col items-center justify-center w-full h-24 border-2 border-dashed rounded-lg cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
+                  <Upload className="w-6 h-6 text-slate-400 mb-2" />
+                  <span className="text-sm text-slate-500">点击或拖拽上传</span>
+                  <input type="file" multiple accept="image/*,.zip,.rar,.7z" className="hidden" onChange={handleImageUpload} />
+                </label>
                 {imageFiles.length > 0 && (
-                  <div className="grid grid-cols-4 gap-1 mb-2 max-h-20 overflow-auto">
-                    {imageFiles.map((img, index) => (
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    {imageFiles.map((file, index) => (
                       <div key={index} className="relative group">
-                        {img.isArchive ? (
-                          <div className="w-full h-12 bg-amber-50 dark:bg-amber-900/20 rounded flex items-center justify-center">
-                            <FileArchive className="w-4 h-4 text-amber-600" />
-                          </div>
+                        {file.preview ? (
+                          <img src={file.preview} alt="" className="w-full h-16 object-cover rounded" />
                         ) : (
-                          <img src={img.preview} alt="" className="w-full h-12 object-cover rounded" />
+                          <div className="w-full h-16 bg-slate-100 dark:bg-slate-800 rounded flex items-center justify-center">
+                            <FileArchive className="w-6 h-6 text-amber-500" />
+                          </div>
                         )}
-                        <button onClick={() => removeImage(index)} className="absolute -top-0.5 -right-0.5 bg-red-500 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <X className="w-2 h-2" />
-                        </button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          className="absolute -top-1 -right-1 w-5 h-5 p-0 opacity-0 group-hover:opacity-100 transition-opacity"
+                          onClick={() => removeImage(index)}
+                        >
+                          <X className="w-3 h-3" />
+                        </Button>
                       </div>
                     ))}
                   </div>
                 )}
-                <label className="flex flex-col items-center justify-center py-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded-lg transition-colors">
-                  <Upload className="w-6 h-6 text-slate-400 mb-1" />
-                  <span className="text-xs text-slate-600">点击添加图片（支持多选/压缩包）</span>
-                  <input type="file" className="hidden" accept="image/*,.zip,.rar,.7z" multiple onChange={handleImageUpload} />
-                </label>
               </CardContent>
             </Card>
 
-            {/* 模型选择区 */}
+            {/* 输出物选择 */}
             <Card>
-              <CardHeader className="py-3">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Brain className="w-4 h-4 text-primary" />
-                  选择分析模型
-                  <Badge variant="secondary" className="text-xs">已选 {selectedModels.length} 个</Badge>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <CheckSquare className="w-4 h-4 text-green-500" />
+                  输出物选择
                 </CardTitle>
-                <CardDescription className="text-xs">勾选多个模型可对比生成不同风格的报告</CardDescription>
+                <CardDescription>
+                  选择需要输出的内容，未选中的将不分析
+                </CardDescription>
               </CardHeader>
-              <CardContent className="pt-0 space-y-2 max-h-64 overflow-auto">
-                {AVAILABLE_MODELS.map((model) => (
-                  <div
-                    key={model.id}
-                    className={`p-2 rounded-lg border transition-all cursor-pointer ${
-                      selectedModels.includes(model.id) 
-                        ? 'border-primary bg-primary/5' 
-                        : 'border-slate-200 dark:border-slate-700 hover:border-primary/50'
-                    }`}
-                    onClick={() => toggleModel(model.id)}
-                  >
-                    <div className="flex items-start gap-2">
-                      <Checkbox 
-                        checked={selectedModels.includes(model.id)} 
-                        onCheckedChange={() => toggleModel(model.id)}
-                        className="mt-0.5"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1 flex-wrap">
-                          <span className="font-medium text-sm">{model.name}</span>
-                          {model.recommended && (
-                            <Badge variant="default" className="text-[10px] px-1 py-0 h-4">
-                              <Star className="w-2 h-2 mr-0.5" />推荐
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 mt-1 text-[10px] text-slate-500">
-                          <span>{model.provider}</span>
-                          <span>•</span>
-                          <span>{model.contextWindow}</span>
-                        </div>
-                        <div className="flex items-center gap-2 mt-1 flex-wrap">
-                          <Badge variant="outline" className="text-[10px] px-1 py-0 h-4">
-                            <DollarSign className="w-2 h-2 mr-0.5" />{getCostLevelText(model.costLevel)}
-                          </Badge>
-                          <Badge variant="outline" className="text-[10px] px-1 py-0 h-4">
-                            <Zap className="w-2 h-2 mr-0.5" />{getSpeedLevelText(model.speedLevel)}
-                          </Badge>
-                        </div>
-                        <div className="flex flex-wrap gap-0.5 mt-1">
-                          {model.features.slice(0, 3).map((f, i) => (
-                            <Badge key={i} variant="secondary" className="text-[10px] px-1 py-0 h-4">{f}</Badge>
-                          ))}
-                        </div>
+              <CardContent className="space-y-4">
+                {/* 核心输出物 */}
+                <div>
+                  <div className="text-xs text-slate-500 mb-2">核心输出物（必选）</div>
+                  <div className="space-y-1">
+                    {outputCategories.core.map(option => (
+                      <div key={option.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800">
+                        <Checkbox checked={true} disabled />
+                        <span className="text-sm">{option.icon} {option.name}</span>
                       </div>
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </CardContent>
-            </Card>
-
-            {/* 分析按钮 */}
-            <Card>
-              <CardContent className="pt-4">
-                <div className="flex items-center justify-between mb-2">
-                  <div>
-                    <p className="text-xs text-slate-600">测试模式</p>
-                    <div className="flex items-center gap-1">
-                      <Badge variant="secondary" className="text-xs">{getTestMode()}</Badge>
-                      <span className="text-[10px] text-slate-400">
-                        ({documentFiles.length} 文档, {imageFiles.length} 图片)
-                      </span>
-                    </div>
+                </div>
+                
+                {/* 高级输出物 */}
+                <div>
+                  <div className="text-xs text-slate-500 mb-2">高级输出物（可选）</div>
+                  <div className="space-y-1">
+                    {outputCategories.advanced.map(option => (
+                      <div 
+                        key={option.id} 
+                        className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        onClick={() => toggleOutput(option.id)}
+                      >
+                        {selectedOutputs.includes(option.id) ? (
+                          <CheckSquare className="w-4 h-4 text-green-500" />
+                        ) : (
+                          <Square className="w-4 h-4 text-slate-400" />
+                        )}
+                        <span className="text-sm">{option.icon} {option.name}</span>
+                      </div>
+                    ))}
                   </div>
-                  <Button 
-                    onClick={startAnalysis} 
-                    disabled={isAnalyzing || (documentFiles.length === 0 && imageFiles.length === 0) || selectedModels.length === 0}
-                    size="sm"
-                  >
-                    {isAnalyzing ? (
-                      <><Loader2 className="w-3 h-3 mr-1 animate-spin" />分析中</>
-                    ) : (
-                      <><FileCheck className="w-3 h-3 mr-1" />开始分析</>
-                    )}
-                  </Button>
                 </div>
 
-                {isAnalyzing && (
-                  <div>
-                    <div className="flex justify-between text-[10px] text-slate-600 mb-1">
-                      <span>{progressText}</span>
-                      <span>{Math.round(progress)}%</span>
-                    </div>
-                    <Progress value={progress} className="h-1.5" />
+                {/* 评审输出物 */}
+                <div>
+                  <div className="text-xs text-slate-500 mb-2">评审输出物（可选）</div>
+                  <div className="space-y-1">
+                    {outputCategories.review.map(option => (
+                      <div 
+                        key={option.id} 
+                        className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        onClick={() => toggleOutput(option.id)}
+                      >
+                        {selectedOutputs.includes(option.id) ? (
+                          <CheckSquare className="w-4 h-4 text-green-500" />
+                        ) : (
+                          <Square className="w-4 h-4 text-slate-400" />
+                        )}
+                        <span className="text-sm">{option.icon} {option.name}</span>
+                      </div>
+                    ))}
                   </div>
-                )}
-
-                {error && (
-                  <div className="mt-2 p-2 bg-red-50 dark:bg-red-900/20 text-red-600 text-xs rounded flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" />
-                    {error}
-                  </div>
-                )}
+                </div>
               </CardContent>
             </Card>
+
+            {/* 模型选择 */}
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <Brain className="w-4 h-4 text-indigo-500" />
+                  模型选择
+                </CardTitle>
+                <CardDescription>
+                  可多选对比不同模型的分析结果
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {AVAILABLE_MODELS.map(model => {
+                  const isSelected = selectedModels.includes(model.id);
+                  return (
+                    <div
+                      key={model.id}
+                      className={`p-3 rounded-lg border-2 cursor-pointer transition-all ${
+                        isSelected 
+                          ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20' 
+                          : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                      }`}
+                      onClick={() => toggleModel(model.id)}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-medium text-sm flex items-center gap-1">
+                          {model.name}
+                          {model.recommended && <Star className="w-3 h-3 text-amber-500 fill-amber-500" />}
+                        </span>
+                        <Checkbox checked={isSelected} />
+                      </div>
+                      <div className="text-xs text-slate-500 mb-2">{model.description}</div>
+                      <div className="flex gap-3 text-xs">
+                        <span className="flex items-center gap-1">
+                          <FileText className="w-3 h-3" /> {model.contextLength}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <DollarSign className="w-3 h-3" /> {getCostLevelText(model.costLevel)}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Zap className="w-3 h-3" /> {getSpeedLevelText(model.speedLevel)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+
+            {/* 开始分析按钮 */}
+            <Button
+              className="w-full h-12 text-lg"
+              onClick={startAnalysis}
+              disabled={analyzing || uploading || selectedModels.length === 0}
+            >
+              {analyzing ? (
+                <>
+                  <Loader2 className="w-5 h-5 mr-2 animate-spin" />
+                  分析中...
+                </>
+              ) : uploading ? (
+                <>
+                  <Loader2 className="w-5 h-5 mr-2 animate-spin" />
+                  上传中... {uploadProgress}%
+                </>
+              ) : (
+                <>
+                  <FileCheck className="w-5 h-5 mr-2" />
+                  开始分析
+                </>
+              )}
+            </Button>
+
+            {/* 测试模式显示 */}
+            <div className="flex items-center justify-center gap-2 text-sm text-slate-500">
+              <Badge variant="outline">{getTestMode()}</Badge>
+              <span>·</span>
+              <span>{selectedModels.length} 个模型</span>
+              <span>·</span>
+              <span>{selectedOutputs.length} 项输出</span>
+            </div>
           </div>
 
           {/* 右侧：结果展示 */}
-          <div className="xl:col-span-2">
-            <Card className="min-h-[600px]">
-              <CardHeader className="py-3">
-                <CardTitle className="text-base">测试需求分析报告</CardTitle>
-                <CardDescription className="text-xs">
-                  {modelResults.length > 0 
-                    ? `${modelResults.filter(r => r.status === 'completed').length}/${modelResults.length} 个模型已完成`
-                    : '上传文件并选择模型后，报告将在此处展示'
-                  }
-                </CardDescription>
+          <div className="lg:col-span-2">
+            <Card className="h-full min-h-[600px]">
+              <CardHeader>
+                <div className="flex items-center justify-between">
+                  <CardTitle>分析结果</CardTitle>
+                  {modelResults.length > 0 && modelResults.some(r => r.status === 'completed') && (
+                    <div className="flex gap-2">
+                      {/* 评审按钮 */}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={runQualityCheck}
+                        disabled={qualityChecking}
+                        className="gap-1"
+                      >
+                        {qualityChecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <ClipboardCheck className="w-4 h-4" />}
+                        质量检查
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={runCaseReview}
+                        disabled={caseReviewing}
+                        className="gap-1"
+                      >
+                        {caseReviewing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Gavel className="w-4 h-4" />}
+                        用例评审
+                      </Button>
+                      {/* 导出按钮 */}
+                      <Button variant="outline" size="sm" onClick={handleCopy} className="gap-1">
+                        <Copy className="w-4 h-4" /> 复制
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={handleExportExcel} className="gap-1 text-green-600">
+                        <FileSpreadsheet className="w-4 h-4" /> Excel
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={handleExportXMind} className="gap-1 text-orange-600">
+                        <FileImage className="w-4 h-4" /> XMind
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={handleExportPDF} className="gap-1 text-red-600">
+                        <FileDown className="w-4 h-4" /> PDF
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={handleExportMarkdown} className="gap-1">
+                        <Download className="w-4 h-4" /> MD
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </CardHeader>
-              <CardContent className="pt-0">
-                {modelResults.length > 0 ? (
-                  <Tabs defaultValue={modelResults[0]?.modelId} className="w-full">
-                    <TabsList className="w-full justify-start overflow-x-auto h-auto">
-                      {modelResults.map((result) => (
-                        <TabsTrigger key={result.modelId} value={result.modelId} className="flex items-center gap-1 text-xs">
-                          {result.status === 'streaming' && <Loader2 className="w-3 h-3 animate-spin" />}
-                          {result.status === 'completed' && <CheckCircle className="w-3 h-3 text-green-600" />}
-                          {result.status === 'error' && <AlertCircle className="w-3 h-3 text-red-500" />}
+              <CardContent>
+                {modelResults.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center h-96 text-slate-400">
+                    <FileText className="w-16 h-16 mb-4" />
+                    <p>上传文档或图片后开始分析</p>
+                  </div>
+                ) : (
+                  <Tabs value={activeTab} onValueChange={setActiveTab}>
+                    <TabsList className="mb-4">
+                      {modelResults.map(result => (
+                        <TabsTrigger key={result.modelId} value={result.modelId} className="gap-2">
                           {result.modelName}
+                          {result.status === 'streaming' && <Loader2 className="w-4 h-4 animate-spin" />}
+                          {result.status === 'completed' && <CheckCircle className="w-4 h-4 text-green-500" />}
+                          {result.status === 'error' && <AlertCircle className="w-4 h-4 text-red-500" />}
                         </TabsTrigger>
                       ))}
                     </TabsList>
-                    {modelResults.map((result) => (
-                      <TabsContent key={result.modelId} value={result.modelId} className="mt-2">
-                        {result.status === 'pending' && (
-                          <div className="flex items-center justify-center h-64 text-slate-400">
-                            <Loader2 className="w-6 h-6 animate-spin mr-2" />
-                            等待分析...
-                          </div>
-                        )}
-                        {result.status === 'streaming' && !result.content && (
-                          <div className="flex items-center justify-center h-64 text-slate-400">
-                            <Loader2 className="w-6 h-6 animate-spin mr-2" />
-                            正在生成...
-                          </div>
-                        )}
-                        {result.status === 'error' && (
-                          <div className="flex items-center justify-center h-64 text-red-500">
-                            <AlertCircle className="w-6 h-6 mr-2" />
-                            {result.error || '分析失败'}
-                          </div>
-                        )}
-                        {(result.status === 'completed' || result.status === 'streaming') && result.content && (
-                          <>
-                            {/* 操作按钮区 */}
-                            <div className="flex flex-wrap gap-1 mb-2">
-                              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => copyResult(result.modelId, result.content)}>
-                                {copied === result.modelId ? <CheckCircle className="w-3 h-3 mr-1 text-green-600" /> : <Copy className="w-3 h-3 mr-1" />}
-                                {copied === result.modelId ? '已复制' : '复制'}
-                              </Button>
-                              <Button variant="outline" size="sm" className="h-7 text-xs bg-green-50 hover:bg-green-100 text-green-700 border-green-200" onClick={() => handleExportExcel(result.modelName, result.content)}>
-                                <FileSpreadsheet className="w-3 h-3 mr-1" />Excel
-                              </Button>
-                              <Button variant="outline" size="sm" className="h-7 text-xs bg-orange-50 hover:bg-orange-100 text-orange-700 border-orange-200" onClick={() => handleExportXMind(result.modelName, result.content)}>
-                                <FileImage className="w-3 h-3 mr-1" />思维导图
-                              </Button>
-                              <Button variant="outline" size="sm" className="h-7 text-xs bg-red-50 hover:bg-red-100 text-red-700 border-red-200" onClick={() => handleExportPDF(result.modelName, `report-${result.modelId}`)}>
-                                <FileDown className="w-3 h-3 mr-1" />PDF
-                              </Button>
-                              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleExportMarkdown(result.modelName, result.content)}>
-                                <Download className="w-3 h-3 mr-1" />MD
-                              </Button>
+
+                    {modelResults.map(result => (
+                      <TabsContent key={result.modelId} value={result.modelId}>
+                        {result.status === 'error' ? (
+                          <div className="text-red-500 p-4">{result.error}</div>
+                        ) : (
+                          <div className="space-y-4">
+                            {/* 主报告 */}
+                            <div className="prose dark:prose-invert max-w-none">
+                              <ReactMarkdown>{result.content || '等待生成...'}</ReactMarkdown>
                             </div>
-                            
-                            {/* 优先级图例 */}
-                            <div className="flex items-center gap-2 mb-2 p-2 bg-slate-50 dark:bg-slate-800 rounded text-xs">
-                              <span className="text-slate-500">用例优先级：</span>
-                              <Badge className="bg-red-500 text-white text-[10px]">P0 核心</Badge>
-                              <Badge className="bg-orange-500 text-white text-[10px]">P1 重要</Badge>
-                              <Badge className="bg-yellow-500 text-white text-[10px]">P2 一般</Badge>
-                              <Badge className="bg-slate-400 text-white text-[10px]">P3 低频</Badge>
-                            </div>
-                            
-                            {/* 报告内容 */}
-                            <div id={`report-${result.modelId}`} className="prose prose-slate dark:prose-invert max-w-none text-xs overflow-auto max-h-[420px] border rounded-lg p-3">
-                              <ReactMarkdown
-                                components={{
-                                  // 为优先级标签添加样式
-                                  code: ({ children, className }) => {
-                                    const text = String(children);
-                                    if (text === 'P0') return <Badge className="bg-red-500 text-white text-[10px] mx-0.5">P0</Badge>;
-                                    if (text === 'P1') return <Badge className="bg-orange-500 text-white text-[10px] mx-0.5">P1</Badge>;
-                                    if (text === 'P2') return <Badge className="bg-yellow-500 text-white text-[10px] mx-0.5">P2</Badge>;
-                                    if (text === 'P3') return <Badge className="bg-slate-400 text-white text-[10px] mx-0.5">P3</Badge>;
-                                    return <code className={className}>{children}</code>;
-                                  }
-                                }}
-                              >
-                                {result.content}
-                              </ReactMarkdown>
-                            </div>
-                          </>
+
+                            {/* 质量检查报告 */}
+                            {result.qualityCheck && (
+                              <div className="mt-8 pt-8 border-t">
+                                <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+                                  <ClipboardCheck className="w-5 h-5 text-blue-500" />
+                                  质量检查报告
+                                </h3>
+                                <div className="prose dark:prose-invert max-w-none">
+                                  <ReactMarkdown>{result.qualityCheck}</ReactMarkdown>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* 用例评审报告 */}
+                            {result.caseReview && (
+                              <div className="mt-8 pt-8 border-t">
+                                <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+                                  <Gavel className="w-5 h-5 text-purple-500" />
+                                  用例评审报告
+                                </h3>
+                                <div className="prose dark:prose-invert max-w-none">
+                                  <ReactMarkdown>{result.caseReview}</ReactMarkdown>
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         )}
                       </TabsContent>
                     ))}
                   </Tabs>
-                ) : (
-                  <div className="flex flex-col items-center justify-center h-[450px] text-slate-400">
-                    <FileText className="w-12 h-12 mb-2 opacity-50" />
-                    <p className="text-sm">上传文件并选择模型后</p>
-                    <p className="text-sm">测试需求分析报告将在此处展示</p>
-                  </div>
                 )}
               </CardContent>
             </Card>
+          </div>
+        </div>
+
+        {/* 优先级图例 */}
+        <div className="mt-8 p-4 bg-slate-50 dark:bg-slate-800 rounded-lg">
+          <div className="text-sm font-medium mb-2">用例优先级图例</div>
+          <div className="flex flex-wrap gap-4 text-sm">
+            <span className="flex items-center gap-1">
+              <span className="w-3 h-3 rounded-full bg-red-500"></span>
+              P0 核心功能/阻塞性问题
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-3 h-3 rounded-full bg-orange-500"></span>
+              P1 重要功能/影响用户体验
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-3 h-3 rounded-full bg-yellow-500"></span>
+              P2 一般功能/边界场景
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-3 h-3 rounded-full bg-gray-400"></span>
+              P3 低频场景/优化建议
+            </span>
           </div>
         </div>
       </div>

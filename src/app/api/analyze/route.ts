@@ -99,7 +99,7 @@ const SYSTEM_PROMPT = `# 角色：全自动通用测试需求解析引擎
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { documentUrls = [], imageUrls = [], testMode, modelId } = body;
+    const { documentUrls = [], imageUrls = [], testMode, modelId, selectedOutputs, projectName } = body;
 
     // 使用指定的模型，默认使用推荐模型
     const selectedModel = modelId || 'doubao-seed-2-0-pro-260215';
@@ -164,15 +164,37 @@ export async function POST(request: NextRequest) {
     const docCount = documentUrls?.length || 0;
     const imgCount = imageUrls?.length || 0;
     
+    // 根据输出物选择构建指令
+    let outputInstruction = '';
+    if (selectedOutputs && selectedOutputs.length > 0) {
+      const outputSections: string[] = [];
+      
+      if (selectedOutputs.includes('overview')) outputSections.push('二、需求概述');
+      if (selectedOutputs.includes('layeredAnalysis')) outputSections.push('三、分层测试视角分析');
+      if (selectedOutputs.includes('testPoints')) outputSections.push('四、测试点清单');
+      if (selectedOutputs.includes('nonFunctional')) outputSections.push('五、非功能测试点');
+      if (selectedOutputs.includes('questions')) outputSections.push('六、待确认疑问');
+      if (selectedOutputs.includes('testCases')) outputSections.push('七、测试用例');
+      if (selectedOutputs.includes('testData')) outputSections.push('八、测试数据建议');
+      if (selectedOutputs.includes('risks')) outputSections.push('九、业务&测试风险总结');
+      
+      if (outputSections.length < 8) {
+        outputInstruction = `\n\n【重要输出约束】本次分析只需输出以下章节：\n${outputSections.join('\n')}\n\n未列出的章节请跳过不输出，以节省篇幅。`;
+      }
+    }
+    
+    const projectInfo = projectName ? `项目名称：${projectName}\n` : '';
+    
     messageContent.push({
       type: 'text',
       text: `\n请根据以上${allDocumentContent ? docCount + '份文档内容' : ''}${imgCount > 0 ? '和' + imgCount + '张UI原型图' : ''}，按照测试需求分析报告格式输出完整的测试分析结果。
 
-当前测试模式：${testMode}
+${projectInfo}当前测试模式：${testMode}
 文档数量：${docCount}
 图片数量：${imgCount}
+${outputInstruction}
 
-请严格按照测试需求解析引擎的角色定义和输出格式，生成完整的测试需求分析报告。`,
+请严格按照测试需求解析引擎的角色定义和输出格式，生成测试需求分析报告。`,
     });
 
     // 3. 调用LLM生成测试用例（流式）

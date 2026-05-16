@@ -4,6 +4,8 @@ export interface ModelConfig {
   name: string;
   provider: string;
   contextWindow: string;
+  contextLength: string; // 别名，兼容前端显示
+  description: string; // 简短描述
   features: string[];
   strengths: string[];
   bestFor: string[];
@@ -18,6 +20,8 @@ export const AVAILABLE_MODELS: ModelConfig[] = [
     name: 'Doubao Seed 2.0 Pro',
     provider: '字节跳动',
     contextWindow: '256K',
+    contextLength: '256K',
+    description: '旗舰全能模型，支持多模态，适合大型文档+UI分析',
     features: ['多模态', '长上下文', '结构化输出', '复杂推理'],
     strengths: [
       '旗舰级全能模型，综合能力最强',
@@ -35,6 +39,8 @@ export const AVAILABLE_MODELS: ModelConfig[] = [
     name: 'Doubao Seed 2.0 Lite',
     provider: '字节跳动',
     contextWindow: '256K',
+    contextLength: '256K',
+    description: '性能与成本均衡，适合日常测试分析',
     features: ['多模态', '长上下文', '均衡性能'],
     strengths: [
       '性能与成本均衡',
@@ -52,6 +58,8 @@ export const AVAILABLE_MODELS: ModelConfig[] = [
     name: 'Doubao Seed 2.0 Mini',
     provider: '字节跳动',
     contextWindow: '256K',
+    contextLength: '256K',
+    description: '响应最快，成本最低，适合简单文档',
     features: ['多模态', '快速响应'],
     strengths: [
       '响应速度最快',
@@ -68,6 +76,8 @@ export const AVAILABLE_MODELS: ModelConfig[] = [
     name: 'DeepSeek V3',
     provider: 'DeepSeek',
     contextWindow: '64K',
+    contextLength: '64K',
+    description: '推理能力强，适合技术/API文档分析',
     features: ['推理能力强', '代码生成'],
     strengths: [
       '推理能力强',
@@ -84,6 +94,8 @@ export const AVAILABLE_MODELS: ModelConfig[] = [
     name: 'Kimi K2.5',
     provider: '月之暗面',
     contextWindow: '256K',
+    contextLength: '256K',
+    description: 'Agent能力出色，适合复杂逻辑推理',
     features: ['Agent能力强', '代码能力强', '多模态'],
     strengths: [
       'Agent能力出色',
@@ -100,6 +112,8 @@ export const AVAILABLE_MODELS: ModelConfig[] = [
     name: 'GLM-5',
     provider: '智谱AI',
     contextWindow: '128K',
+    contextLength: '128K',
+    description: '长程任务优化，适合系统性分析',
     features: ['Agent工程', '长程任务'],
     strengths: [
       '面向Agent工程优化',

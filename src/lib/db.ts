@@ -1,0 +1,223 @@
+/**
+ * IndexedDB 存储模块 - 用于存储历史分析报告
+ */
+
+const DB_NAME = 'TestCaseAnalyzerDB';
+const DB_VERSION = 1;
+const STORE_NAME = 'reports';
+
+export interface ReportRecord {
+  id: string;
+  projectName: string;
+  testMode: string;
+  modelId: string;
+  modelName: string;
+  documentNames: string[];
+  imageNames: string[];
+  reportContent: string;
+  reviewReport?: string; // 用例评审报告
+  qualityCheck?: string; // 质量检查报告内容
+  createdAt: number;
+  updatedAt: number;
+}
+
+let dbInstance: IDBDatabase | null = null;
+
+/**
+ * 初始化数据库
+ */
+export function initDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (dbInstance) {
+      resolve(dbInstance);
+      return;
+    }
+
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onerror = () => {
+      reject(new Error('无法打开数据库'));
+    };
+
+    request.onsuccess = () => {
+      dbInstance = request.result;
+      resolve(dbInstance);
+    };
+
+    request.onupgradeneeded = (event) => {
+      const db = (event.target as IDBOpenDBRequest).result;
+      
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        store.createIndex('projectName', 'projectName', { unique: false });
+        store.createIndex('createdAt', 'createdAt', { unique: false });
+        store.createIndex('testMode', 'testMode', { unique: false });
+      }
+    };
+  });
+}
+
+/**
+ * 保存报告
+ */
+export async function saveReport(report: Omit<ReportRecord, 'id' | 'createdAt' | 'updatedAt'>): Promise<string> {
+  const db = await initDB();
+  const id = `report_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  
+  const record: ReportRecord = {
+    ...report,
+    id,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.add(record);
+
+    request.onsuccess = () => resolve(id);
+    request.onerror = () => reject(new Error('保存报告失败'));
+  });
+}
+
+/**
+ * 更新报告
+ */
+export async function updateReport(id: string, updates: Partial<ReportRecord>): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    const getRequest = store.get(id);
+
+    getRequest.onsuccess = () => {
+      const record = getRequest.result;
+      if (!record) {
+        reject(new Error('报告不存在'));
+        return;
+      }
+
+      const updatedRecord = {
+        ...record,
+        ...updates,
+        updatedAt: Date.now(),
+      };
+
+      const putRequest = store.put(updatedRecord);
+      putRequest.onsuccess = () => resolve();
+      putRequest.onerror = () => reject(new Error('更新报告失败'));
+    };
+
+    getRequest.onerror = () => reject(new Error('获取报告失败'));
+  });
+}
+
+/**
+ * 获取所有报告
+ */
+export async function getAllReports(): Promise<ReportRecord[]> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_NAME], 'readonly');
+    const store = transaction.objectStore(STORE_NAME);
+    const index = store.index('createdAt');
+    const request = index.openCursor(null, 'prev');
+    
+    const results: ReportRecord[] = [];
+    
+    request.onsuccess = (event) => {
+      const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result;
+      if (cursor) {
+        results.push(cursor.value);
+        cursor.continue();
+      } else {
+        resolve(results);
+      }
+    };
+    
+    request.onerror = () => reject(new Error('获取报告列表失败'));
+  });
+}
+
+/**
+ * 获取单个报告
+ */
+export async function getReport(id: string): Promise<ReportRecord | null> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_NAME], 'readonly');
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.get(id);
+
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(new Error('获取报告失败'));
+  });
+}
+
+/**
+ * 删除报告
+ */
+export async function deleteReport(id: string): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.delete(id);
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('删除报告失败'));
+  });
+}
+
+/**
+ * 清空所有报告
+ */
+export async function clearAllReports(): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.clear();
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('清空报告失败'));
+  });
+}
+
+/**
+ * 按项目名称分组获取报告
+ */
+export async function getReportsByProject(): Promise<Map<string, ReportRecord[]>> {
+  const reports = await getAllReports();
+  const grouped = new Map<string, ReportRecord[]>();
+  
+  reports.forEach(report => {
+    const project = report.projectName || '未命名项目';
+    if (!grouped.has(project)) {
+      grouped.set(project, []);
+    }
+    grouped.get(project)!.push(report);
+  });
+  
+  return grouped;
+}
+
+/**
+ * 搜索报告
+ */
+export async function searchReports(keyword: string): Promise<ReportRecord[]> {
+  const reports = await getAllReports();
+  const lowerKeyword = keyword.toLowerCase();
+  
+  return reports.filter(report => 
+    report.projectName.toLowerCase().includes(lowerKeyword) ||
+    report.reportContent.toLowerCase().includes(lowerKeyword) ||
+    report.documentNames.some(name => name.toLowerCase().includes(lowerKeyword))
+  );
+}
