@@ -216,6 +216,53 @@ export const DIMENSION_NAMES = {
 // 弱项阈值
 export const WEAKNESS_THRESHOLD = 60; // 低于60分视为弱项
 
+// 训练时间建议（分钟）
+export const TIME_SUGGESTIONS = {
+  requirement_analysis: { min: 10, max: 20, default: 15 },
+  test_point: { min: 15, max: 30, default: 20 },
+  test_case: { min: 10, max: 20, default: 15 },
+  review: { min: 5, max: 15, default: 10 },
+} as const;
+
+// 思路提示（卡住时显示）
+export const THINKING_TIPS = {
+  requirement_analysis: [
+    '从用户角度思考：谁会用这个系统？他们想做什么？',
+    '从数据角度思考：数据从哪里来？怎么处理？存在哪里？',
+    '从流程角度思考：一个完整的业务流程是怎样的？',
+    '从角色角度思考：不同用户能看到什么？能做什么？',
+  ],
+  test_point: [
+    '正向场景：用户正常操作会怎样？',
+    '逆向场景：用户取消、返回、关闭会怎样？',
+    '边界场景：最大值、最小值、临界值是什么？',
+    '异常场景：网络断了、库存没了、支付失败了怎么办？',
+    '安全场景：权限绕过、SQL注入、XSS攻击能否发生？',
+  ],
+  test_case: [
+    '前置条件：执行测试前需要准备什么？',
+    '步骤分解：每一步操作都要明确，不要有歧义',
+    '预期结果：怎么判断测试通过还是失败？',
+    '优先级判断：核心功能P0，重要功能P1，一般功能P2',
+  ],
+  review: [
+    '回答结构：先给出结论，再说明理由',
+    '展示专业性：引用具体数据、场景、风险',
+    '承认不足：不确定的地方诚实说明，给出后续计划',
+    '主动补充：可以补充评审者未问到的风险点',
+  ],
+} as const;
+
+// 获取指定类型的时间建议
+export function getTimeSuggestion(type: TrainingTypeId) {
+  return TIME_SUGGESTIONS[type] || { min: 10, max: 30, default: 15 };
+}
+
+// 获取指定类型的思路提示
+export function getThinkingTips(type: TrainingTypeId) {
+  return THINKING_TIPS[type] || [];
+}
+
 // 获取指定类型的分步引导
 export function getStepsForType(type: TrainingTypeId) {
   return STEP_GUIDES[type] || [];

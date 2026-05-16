@@ -3,11 +3,12 @@
  */
 
 const DB_NAME = 'TestCaseAnalyzerDB';
-const DB_VERSION = 3; // 升级版本以支持错题本
+const DB_VERSION = 4; // 升级版本以支持收藏功能
 const STORE_NAME = 'reports';
 const TRAINING_STORE_NAME = 'trainingRecords';
 const PROFILE_STORE_NAME = 'userProfile';
 const WEAKNESS_STORE_NAME = 'weaknessRecords'; // 错题/弱项记录
+const FAVORITE_STORE_NAME = 'favoriteRecords'; // 收藏记录
 
 export interface ReportRecord {
   id: string;
@@ -91,6 +92,21 @@ export interface WeaknessRecord {
 
 // 别名导出，方便使用
 export type WeakPoint = WeaknessRecord;
+
+// 收藏记录
+export interface FavoriteRecord {
+  id: string;
+  trainingRecordId: string; // 关联的训练记录ID
+  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+  projectName?: string;
+  userAnswer: string; // 用户答案
+  referenceAnswer: string; // 参考答案
+  score: number; // 总分
+  dimensionScores?: TrainingScore[]; // 各维度得分
+  note?: string; // 用户笔记
+  tags?: string[]; // 标签
+  createdAt: number;
+}
 
 // 分步训练配置
 export interface StepTrainingConfig {
@@ -392,6 +408,13 @@ export function initDB(): Promise<IDBDatabase> {
         weakStore.createIndex('trainingType', 'trainingType', { unique: false });
         weakStore.createIndex('dimension', 'dimension', { unique: false });
         weakStore.createIndex('createdAt', 'createdAt', { unique: false });
+      }
+      
+      // 收藏存储
+      if (!db.objectStoreNames.contains(FAVORITE_STORE_NAME)) {
+        const favStore = db.createObjectStore(FAVORITE_STORE_NAME, { keyPath: 'id' });
+        favStore.createIndex('trainingType', 'trainingType', { unique: false });
+        favStore.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
   });
@@ -1082,5 +1105,138 @@ export async function clearAllWeakPoints(): Promise<void> {
 
     request.onsuccess = () => resolve();
     request.onerror = () => reject(new Error('清空弱项记录失败'));
+  });
+}
+
+/**
+ * 获取成长曲线数据（按日期聚合）
+ */
+export async function getGrowthCurveData(): Promise<{ date: string; avgScore: number; count: number }[]> {
+  const records = await getAllTrainingRecords();
+  
+  if (records.length === 0) return [];
+  
+  // 按日期分组
+  const dateMap = new Map<string, { scores: number[]; count: number }>();
+  
+  records.forEach(record => {
+    const date = new Date(record.createdAt).toISOString().split('T')[0];
+    const avgScore = record.scores.reduce((sum, s) => sum + s.score, 0) / record.scores.length;
+    
+    if (!dateMap.has(date)) {
+      dateMap.set(date, { scores: [], count: 0 });
+    }
+    const data = dateMap.get(date)!;
+    data.scores.push(avgScore);
+    data.count++;
+  });
+  
+  // 转换为数组并计算每日平均分
+  const result = Array.from(dateMap.entries()).map(([date, data]) => ({
+    date,
+    avgScore: Math.round(data.scores.reduce((a, b) => a + b, 0) / data.scores.length),
+    count: data.count,
+  }));
+  
+  // 按日期排序
+  return result.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * 获取各维度的成长趋势
+ */
+export async function getDimensionGrowthTrend(): Promise<Record<string, { date: string; score: number }[]>> {
+  const records = await getAllTrainingRecords();
+  
+  const dimensionMap: Record<string, string> = {
+    'requirement_analysis': '需求分析',
+    'test_point': '测试点挖掘',
+    'test_case': '用例编写',
+    'review': '评审应对',
+    'non_functional': '非功能测试',
+    'risk_identification': '风险识别',
+  };
+  
+  const result: Record<string, { date: string; score: number }[]> = {};
+  
+  // 初始化所有维度
+  Object.values(dimensionMap).forEach(name => {
+    result[name] = [];
+  });
+  
+  records.forEach(record => {
+    const date = new Date(record.createdAt).toISOString().split('T')[0];
+    
+    record.scores.forEach(score => {
+      const dimName = dimensionMap[score.dimension];
+      if (dimName && result[dimName]) {
+        result[dimName].push({ date, score: score.score });
+      }
+    });
+  });
+  
+  // 按日期排序
+  Object.keys(result).forEach(dim => {
+    result[dim].sort((a, b) => a.date.localeCompare(b.date));
+  });
+  
+  return result;
+}
+
+/**
+ * 收藏答案
+ */
+export async function saveFavorite(favorite: Omit<FavoriteRecord, 'id' | 'createdAt'>): Promise<string> {
+  const db = await initDB();
+  const id = `fav_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  
+  const record: FavoriteRecord = {
+    ...favorite,
+    id,
+    createdAt: Date.now(),
+  };
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([FAVORITE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(FAVORITE_STORE_NAME);
+    const request = store.add(record);
+
+    request.onsuccess = () => resolve(id);
+    request.onerror = () => reject(new Error('保存收藏失败'));
+  });
+}
+
+/**
+ * 获取所有收藏
+ */
+export async function getAllFavorites(): Promise<FavoriteRecord[]> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([FAVORITE_STORE_NAME], 'readonly');
+    const store = transaction.objectStore(FAVORITE_STORE_NAME);
+    const request = store.getAll();
+
+    request.onsuccess = () => {
+      const favorites = request.result as FavoriteRecord[];
+      resolve(favorites.sort((a, b) => b.createdAt - a.createdAt));
+    };
+    request.onerror = () => reject(new Error('获取收藏失败'));
+  });
+}
+
+/**
+ * 删除收藏
+ */
+export async function deleteFavorite(id: string): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([FAVORITE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(FAVORITE_STORE_NAME);
+    const request = store.delete(id);
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('删除收藏失败'));
   });
 }

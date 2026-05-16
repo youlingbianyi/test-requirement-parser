@@ -1,12 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import {
   BookOpen, FileText, Target, Trophy, Upload, History, ChevronRight, CheckCircle,
   PlayCircle, Clock, Trash2, Award, BarChart3, AlertCircle, ChevronDown, ChevronUp,
-  Lightbulb, RefreshCw, Star, X, Zap
+  Lightbulb, RefreshCw, Star, X, Zap, Timer, Pause, Play, TrendingUp, Heart, GitCompare,
+  Sparkles
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -30,7 +31,8 @@ import {
   getAllWeakPoints, saveWeakPoint
 } from '@/lib/db';
 import {
-  TRAINING_STEPS, SCORING_CRITERIA, TrainingTypeId, getStepsForType, getCriteriaForType, ScoringCriterion
+  TRAINING_STEPS, SCORING_CRITERIA, TrainingTypeId, getStepsForType, getCriteriaForType, ScoringCriterion,
+  TIME_SUGGESTIONS, THINKING_TIPS, getTimeSuggestion, getThinkingTips
 } from '@/lib/training-config';
 
 // 训练类型配置
@@ -75,6 +77,22 @@ export default function TrainingPage() {
   const [currentStep, setCurrentStep] = useState(0);
   const [showCriteria, setShowCriteria] = useState(false);
   const [showTips, setShowTips] = useState(false);
+  
+  // P1: 计时器状态
+  const [timerSeconds, setTimerSeconds] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerLimit, setTimerLimit] = useState<number | null>(null); // 时间限制（分钟）
+  const [showTimerWarning, setShowTimerWarning] = useState(false);
+  
+  // P1: 思路提示
+  const [showThinkingTips, setShowThinkingTips] = useState(false);
+  const [idleTime, setIdleTime] = useState(0); // 用户空闲时间（秒）
+  
+  // P2: 收藏功能
+  const [favoriteRecords, setFavoriteRecords] = useState<TrainingRecord[]>([]);
+  const [showCompare, setShowCompare] = useState(false);
+  const [compareRecords, setCompareRecords] = useState<TrainingRecord[]>([]);
+  const [viewingFavorite, setViewingFavorite] = useState<TrainingRecord | null>(null);
 
   // 加载数据
   useEffect(() => {
@@ -98,6 +116,149 @@ export default function TrainingPage() {
     } catch (error) {
       console.error('加载数据失败:', error);
     }
+  };
+  
+  // P1: 计时器逻辑
+  useEffect(() => {
+    let interval: NodeJS.Timeout | null = null;
+    
+    if (timerRunning) {
+      interval = setInterval(() => {
+        setTimerSeconds(prev => {
+          const newSeconds = prev + 1;
+          
+          // 检查是否接近时间限制
+          if (timerLimit) {
+            const limitSeconds = timerLimit * 60;
+            const remaining = limitSeconds - newSeconds;
+            
+            // 剩余1分钟时警告
+            if (remaining <= 60 && remaining > 59) {
+              setShowTimerWarning(true);
+            }
+            
+            // 超时
+            if (remaining <= 0) {
+              setTimerRunning(false);
+              setShowTimerWarning(true);
+            }
+          }
+          
+          return newSeconds;
+        });
+      }, 1000);
+    }
+    
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [timerRunning, timerLimit]);
+  
+  // P1: 空闲检测（用于显示思路提示）
+  useEffect(() => {
+    let interval: NodeJS.Timeout | null = null;
+    
+    if (trainingPhase === 'answer' && !showThinkingTips) {
+      interval = setInterval(() => {
+        setIdleTime(prev => {
+          const newIdle = prev + 1;
+          // 空闲30秒后显示提示
+          if (newIdle >= 30) {
+            setShowThinkingTips(true);
+          }
+          return newIdle;
+        });
+      }, 1000);
+    }
+    
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [trainingPhase, showThinkingTips]);
+  
+  // 用户输入时重置空闲时间
+  const handleAnswerChange = (value: string) => {
+    setStepAnswers(prev => ({ ...prev, [currentStep]: value }));
+    setIdleTime(0);
+    setShowThinkingTips(false);
+  };
+  
+  // P2: 收藏功能
+  const toggleFavorite = async (record: TrainingRecord) => {
+    try {
+      const isFav = favoriteRecords.some(f => f.id === record.id);
+      if (isFav) {
+        setFavoriteRecords(prev => prev.filter(f => f.id !== record.id));
+      } else {
+        setFavoriteRecords(prev => [...prev, record]);
+      }
+    } catch (error) {
+      console.error('收藏操作失败:', error);
+    }
+  };
+  
+  // P2: 格式化时间
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  };
+  
+  // P2: 获取训练建议
+  const getTrainingRecommendation = () => {
+    if (weakPoints.length === 0) {
+      return {
+        type: 'requirement_analysis' as TrainingTypeId,
+        reason: '开始你的第一次训练吧！建议从需求分析开始。',
+        difficulty: 'easy' as const
+      };
+    }
+    
+    // 找出最弱的维度
+    const weakest = weakPoints.sort((a, b) => a.score - b.score)[0];
+    const typeMap: Record<string, TrainingTypeId> = {
+      'core_business': 'requirement_analysis',
+      'scope_coverage': 'requirement_analysis',
+      'role_identification': 'requirement_analysis',
+      'interface_logic': 'test_point',
+      'expression': 'test_case',
+      'function_coverage': 'test_point',
+      'interface_coverage': 'test_point',
+      'boundary_coverage': 'test_point',
+      'exception_coverage': 'test_point',
+    };
+    
+    return {
+      type: typeMap[weakest.dimension] || 'requirement_analysis',
+      reason: `你的「${weakest.dimensionName}」维度得分较低（${weakest.score}分），建议加强练习`,
+      difficulty: weakest.score < 50 ? 'easy' : 'medium' as const
+    };
+  };
+  
+  // P2: 计算成长曲线数据
+  const getGrowthData = () => {
+    const last30Days = trainingRecords
+      .filter(r => {
+        const daysDiff = (Date.now() - r.createdAt) / (1000 * 60 * 60 * 24);
+        return daysDiff <= 30;
+      })
+      .sort((a, b) => a.createdAt - b.createdAt);
+    
+    // 按日期分组计算平均分
+    const dailyScores: Record<string, { total: number; count: number }> = {};
+    last30Days.forEach(r => {
+      const date = new Date(r.createdAt).toLocaleDateString();
+      if (!dailyScores[date]) {
+        dailyScores[date] = { total: 0, count: 0 };
+      }
+      dailyScores[date].total += r.totalScore;
+      dailyScores[date].count += 1;
+    });
+    
+    return Object.entries(dailyScores).map(([date, data]) => ({
+      date,
+      avgScore: Math.round(data.total / data.count)
+    }));
   };
 
   // 获取当前训练的步骤
@@ -375,6 +536,40 @@ export default function TrainingPage() {
                   </CardContent>
                 </Card>
 
+                {/* 训练建议 */}
+                {weakPoints.length > 0 && (
+                  <Card className="border-orange-200 bg-orange-50/50">
+                    <CardHeader className="pb-3">
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <Sparkles className="h-4 w-4 text-orange-500" />
+                        今日训练建议
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="space-y-2">
+                        {weakPoints.slice(0, 2).map((w, idx) => (
+                          <div key={w.id} className="flex items-center justify-between p-2 bg-white rounded-lg">
+                            <div>
+                              <div className="text-sm font-medium">{w.dimensionName}</div>
+                              <div className="text-xs text-gray-500">得分率 {Math.round((w.score / 100) * 100)}%</div>
+                            </div>
+                            <Button 
+                              size="sm" 
+                              variant="outline"
+                              onClick={() => {
+                                setSelectedTrainingType(w.trainingType);
+                                setSelectedSource('history');
+                              }}
+                            >
+                              去训练
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
+
                 {/* 历史项目列表 */}
                 {selectedSource === 'history' && (
                   <Card>
@@ -522,7 +717,14 @@ export default function TrainingPage() {
                             <h4 className="font-medium flex items-center gap-2">
                               <Target className="h-4 w-4" />分步作答
                             </h4>
-                            <div className="flex gap-2">
+                            <div className="flex items-center gap-3">
+                              {/* 计时器 */}
+                              <div className={`flex items-center gap-1 text-sm ${timerSeconds > 300 ? 'text-red-500 font-medium' : 'text-gray-500'}`}>
+                                <Timer className="h-4 w-4" />
+                                <span>
+                                  {`${Math.floor(timerSeconds / 60)}:${(timerSeconds % 60).toString().padStart(2, '0')}`}
+                                </span>
+                              </div>
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -871,11 +1073,92 @@ export default function TrainingPage() {
                     )}
                   </CardContent>
                 </Card>
+
+                {/* 成长曲线 */}
+                {trainingRecords.length > 1 && (
+                  <Card className="lg:col-span-2">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2">
+                        <TrendingUp className="h-5 w-5" />
+                        成长曲线
+                      </CardTitle>
+                      <CardDescription>最近{Math.min(10, trainingRecords.length)}次训练得分趋势</CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="h-40 relative">
+                        <svg viewBox="0 0 400 120" className="w-full h-full">
+                          <line x1="40" y1="10" x2="40" y2="110" stroke="#e5e7eb" strokeWidth="1" />
+                          <line x1="40" y1="110" x2="390" y2="110" stroke="#e5e7eb" strokeWidth="1" />
+                          <line x1="40" y1="10" x2="390" y2="10" stroke="#e5e7eb" strokeWidth="1" strokeDasharray="4" />
+                          <line x1="40" y1="60" x2="390" y2="60" stroke="#e5e7eb" strokeWidth="1" strokeDasharray="4" />
+                          <text x="10" y="15" fontSize="10" fill="#9ca3af">100</text>
+                          <text x="15" y="65" fontSize="10" fill="#9ca3af">50</text>
+                          <text x="20" y="115" fontSize="10" fill="#9ca3af">0</text>
+                          {(() => {
+                            const records = trainingRecords.slice(-10);
+                            if (records.length < 2) return null;
+                            const points = records.map((r, i) => {
+                              const x = 50 + (i * 340 / Math.max(records.length - 1, 1));
+                              const y = 110 - (r.totalScore / 100) * 100;
+                              return `${x},${y}`;
+                            }).join(' ');
+                            return (
+                              <polyline
+                                points={points}
+                                fill="none"
+                                stroke="#3b82f6"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            );
+                          })()}
+                        </svg>
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* 收藏的参考答案 */}
+                {favoriteRecords.length > 0 && (
+                  <Card className="lg:col-span-2">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2">
+                        <Star className="h-5 w-5" />
+                        收藏的参考答案
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="space-y-2">
+                        {favoriteRecords.slice(0, 5).map((fav) => (
+                          <div key={fav.id} className="flex items-center justify-between p-2 bg-gray-50 rounded">
+                            <div className="flex-1 min-w-0">
+                              <p className="font-medium truncate">{fav.projectName || '未命名项目'}</p>
+                              <p className="text-xs text-gray-500">
+                                {TRAINING_TYPES.find(t => t.id === fav.trainingType)?.name || fav.trainingType}
+                              </p>
+                            </div>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setViewingFavorite(fav);
+                                setActiveTab('view');
+                              }}
+                            >
+                              查看
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
               </div>
             </div>
           </TabsContent>
         </Tabs>
-      </main>
-    </div>
-  );
-}
+        </main>
+      </div>
+    );
+  }
