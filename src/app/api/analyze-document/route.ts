@@ -255,9 +255,10 @@ export async function POST(request: NextRequest) {
           console.log(`[analyze-document] 解析文档 ${i + 1}:`, documentUrls[i]);
           const fetchResponse = await fetchClient.fetch(documentUrls[i]);
           
-          console.log(`[analyze-document] 文档 ${i + 1} 解析结果:`, fetchResponse.status_code);
+          console.log(`[analyze-document] 文档 ${i + 1} 解析结果:`, fetchResponse.status_code, 
+            `内容数量: ${fetchResponse.content?.length || 0}`);
           
-          if (fetchResponse.status_code === 0) {
+          if (fetchResponse.status_code === 0 && fetchResponse.content?.length) {
             messageContent.push({
               type: 'text',
               text: `## --- 文档 ${i + 1} ---\n\n`,
@@ -271,21 +272,42 @@ export async function POST(request: NextRequest) {
                   text: item.text + '\n',
                 });
               } else if (item.type === 'image') {
-                // 文档中嵌入的图片
-                totalImageCount++;
-                const imgItem = item as { type: 'image'; url: string };
-                messageContent.push({
-                  type: 'text',
-                  text: `\n[文档内嵌图片 ${totalImageCount}]\n`,
-                });
-                messageContent.push({
-                  type: 'image_url',
-                  image_url: {
-                    url: imgItem.url,
-                    detail: 'high',
-                  },
-                });
-                imageTypeSet.add('文档内嵌图片');
+                // 文档中嵌入的图片 - 打印调试信息
+                console.log('[analyze-document] 发现图片:', JSON.stringify(item, null, 2));
+                // 尝试多种可能的 URL 字段名
+                const imgItem = item as unknown as Record<string, unknown>;
+                const imgUrl = (imgItem.url as string) || (imgItem.image_url as string) || (imgItem.src as string) || '';
+                
+                if (imgUrl) {
+                  totalImageCount++;
+                  messageContent.push({
+                    type: 'text',
+                    text: `\n[文档内嵌图片 ${totalImageCount}]\n`,
+                  });
+                  messageContent.push({
+                    type: 'image_url',
+                    image_url: {
+                      url: imgUrl,
+                      detail: 'high',
+                    },
+                  });
+                  imageTypeSet.add('文档内嵌图片');
+                } else {
+                  // 图片URL无效，跳过
+                  messageContent.push({
+                    type: 'text',
+                    text: `\n[文档内嵌图片 - 无法获取URL，已跳过]\n`,
+                  });
+                }
+              } else if (item.type === 'link') {
+                // 链接类型
+                const linkItem = item as { type: 'link'; url?: string; title?: string };
+                if (linkItem.url) {
+                  messageContent.push({
+                    type: 'text',
+                    text: `\n[链接: ${linkItem.title || linkItem.url}](${linkItem.url})\n`,
+                  });
+                }
               }
             }
 
@@ -293,6 +315,8 @@ export async function POST(request: NextRequest) {
               type: 'text',
               text: '\n',
             });
+          } else {
+            console.log(`[analyze-document] 文档 ${i + 1} 无内容或解析失败`);
           }
         } catch (err) {
           console.error(`文档 ${i + 1} 解析失败:`, err);
@@ -302,25 +326,28 @@ export async function POST(request: NextRequest) {
 
     // 2. 处理单独上传的图片（UI原型图等）
     if (imageUrls && imageUrls.length > 0) {
-      messageContent.push({
-        type: 'text',
-        text: `\n# 单独上传的图片（共${imageUrls.length}张）\n\n`,
-      });
-
-      for (let i = 0; i < imageUrls.length; i++) {
-        totalImageCount++;
+      const validImageUrls = imageUrls.filter((url: string) => url && typeof url === 'string' && url.trim() !== '');
+      if (validImageUrls.length > 0) {
         messageContent.push({
           type: 'text',
-          text: `\n[图片 ${i + 1}]\n`,
+          text: `\n# 单独上传的图片（共${validImageUrls.length}张）\n\n`,
         });
-        messageContent.push({
-          type: 'image_url',
-          image_url: {
-            url: imageUrls[i],
-            detail: 'high',
-          },
-        });
-        imageTypeSet.add('独立图片');
+
+        for (let i = 0; i < validImageUrls.length; i++) {
+          totalImageCount++;
+          messageContent.push({
+            type: 'text',
+            text: `\n[图片 ${i + 1}]\n`,
+          });
+          messageContent.push({
+            type: 'image_url',
+            image_url: {
+              url: validImageUrls[i],
+              detail: 'high',
+            },
+          });
+          imageTypeSet.add('独立图片');
+        }
       }
     }
 
@@ -342,10 +369,39 @@ export async function POST(request: NextRequest) {
 请严格按照指定的JSON格式输出分析结果。`,
     });
 
+    // 验证并清理消息内容 - 移除无效的图片URL
+    const validMessageContent: ContentPart[] = [];
+    for (let i = 0; i < messageContent.length; i++) {
+      const item = messageContent[i];
+      if (item.type === 'image_url') {
+        // 检查图片URL是否有效
+        const imgUrl = item.image_url?.url;
+        if (imgUrl && typeof imgUrl === 'string' && imgUrl.trim() !== '') {
+          validMessageContent.push(item);
+        } else {
+          console.log(`[analyze-document] 跳过无效的图片URL，位置: ${i}`);
+        }
+      } else {
+        validMessageContent.push(item);
+      }
+    }
+
+    console.log(`[analyze-document] 有效消息内容数量: ${validMessageContent.length}`);
+
+    // 检查是否有足够的内容进行分析
+    const hasTextContent = validMessageContent.some((item: ContentPart) => item.type === 'text' && item.text?.trim() !== '');
+    if (!hasTextContent) {
+      console.error('[analyze-document] 没有有效的文本内容');
+      return NextResponse.json(
+        { error: '文档内容为空或解析失败，请检查上传的文件' },
+        { status: 400 }
+      );
+    }
+
     // 4. 调用LLM进行分析
     const messages: Message[] = [
       { role: 'system', content: DOCUMENT_ANALYSIS_PROMPT },
-      { role: 'user', content: messageContent },
+      { role: 'user', content: validMessageContent },
     ];
 
     // 收集完整响应
