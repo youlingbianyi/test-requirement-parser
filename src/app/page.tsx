@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, useEffect } from 'react';
+import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -42,7 +43,8 @@ import {
   ChevronRight,
   FolderOpen,
   Filter,
-  Package
+  Package,
+  BookOpen
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText } from '@/lib/models';
@@ -612,14 +614,22 @@ export default function Home() {
               上传文档/图片，AI自动生成测试用例
             </p>
           </div>
-          <Button
-            variant="outline"
-            onClick={() => setShowHistory(!showHistory)}
-            className="gap-2"
-          >
-            <History className="w-4 h-4" />
-            历史记录
-          </Button>
+          <div className="flex items-center gap-3">
+            <Link href="/training">
+              <Button variant="outline" className="gap-2">
+                <BookOpen className="w-4 h-4" />
+                训练模式
+              </Button>
+            </Link>
+            <Button
+              variant="outline"
+              onClick={() => setShowHistory(!showHistory)}
+              className="gap-2"
+            >
+              <History className="w-4 h-4" />
+              历史记录
+            </Button>
+          </div>
         </div>
 
         {/* 历史记录面板 */}
