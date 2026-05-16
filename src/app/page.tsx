@@ -123,6 +123,12 @@ export default function Home() {
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
   const [groupByProject, setGroupByProject] = useState(true);
 
+  // 需求变更状态
+  const [showChangeInput, setShowChangeInput] = useState(false);
+  const [changeDescription, setChangeDescription] = useState('');
+  const [analyzingChange, setAnalyzingChange] = useState(false);
+  const [changeReport, setChangeReport] = useState<string | null>(null);
+
   // 初始化数据库
   useEffect(() => {
     initDB().catch(console.error);
@@ -473,6 +479,51 @@ export default function Home() {
       console.error('Case review error:', error);
     } finally {
       setCaseReviewing(false);
+    }
+  };
+
+  // 需求变更分析
+  const runChangeAnalysis = async () => {
+    if (!changeDescription.trim()) return;
+    
+    const currentResult = modelResults.find(r => r.modelId === activeTab);
+    if (!currentResult?.content) return;
+
+    setAnalyzingChange(true);
+    setChangeReport(null);
+
+    try {
+      const response = await fetch('/api/change-analysis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentReport: currentResult.content,
+          changeDescription: changeDescription.trim(),
+          testMode: getTestMode(),
+          modelId: activeTab,
+        }),
+      });
+
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('无法读取响应');
+
+      const decoder = new TextDecoder();
+      let content = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        
+        const chunk = decoder.decode(value, { stream: true });
+        content += chunk;
+        
+        setChangeReport(content);
+      }
+
+    } catch (error) {
+      console.error('Change analysis error:', error);
+    } finally {
+      setAnalyzingChange(false);
     }
   };
 
@@ -1037,6 +1088,16 @@ export default function Home() {
                         {caseReviewing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Gavel className="w-4 h-4" />}
                         用例评审
                       </Button>
+                      {/* 需求变更按钮 */}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowChangeInput(!showChangeInput)}
+                        className={`gap-1 ${showChangeInput ? 'border-amber-500 text-amber-600' : ''}`}
+                      >
+                        <Zap className="w-4 h-4" />
+                        需求变更
+                      </Button>
                       {/* 导出按钮 */}
                       <Button variant="outline" size="sm" onClick={handleCopy} className="gap-1">
                         <Copy className="w-4 h-4" /> 复制
@@ -1110,6 +1171,69 @@ export default function Home() {
                                 <div className="prose dark:prose-invert max-w-none">
                                   <ReactMarkdown>{result.caseReview}</ReactMarkdown>
                                 </div>
+                              </div>
+                            )}
+
+                            {/* 需求变更分析区域 */}
+                            {showChangeInput && (
+                              <div className="mt-8 pt-8 border-t">
+                                <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+                                  <Zap className="w-5 h-5 text-amber-500" />
+                                  需求变更分析
+                                </h3>
+                                
+                                {/* 变更描述输入 */}
+                                <div className="mb-4">
+                                  <label className="text-sm font-medium text-slate-600 dark:text-slate-400 mb-2 block">
+                                    请描述需求变更内容
+                                  </label>
+                                  <textarea
+                                    className="w-full h-32 p-3 border rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-amber-500 dark:bg-slate-800 dark:border-slate-600"
+                                    placeholder="例如：&#10;1. 下单页面新增了优惠券功能&#10;2. 删除了积分抵扣功能&#10;3. 支付方式增加了数字人民币"
+                                    value={changeDescription}
+                                    onChange={(e) => setChangeDescription(e.target.value)}
+                                  />
+                                </div>
+                                
+                                {/* 分析按钮 */}
+                                <div className="flex gap-2 mb-4">
+                                  <Button
+                                    onClick={runChangeAnalysis}
+                                    disabled={analyzingChange || !changeDescription.trim()}
+                                    className="gap-1 bg-amber-500 hover:bg-amber-600"
+                                  >
+                                    {analyzingChange ? (
+                                      <>
+                                        <Loader2 className="w-4 h-4 animate-spin" />
+                                        分析中...
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Zap className="w-4 h-4" />
+                                        开始分析变更
+                                      </>
+                                    )}
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    onClick={() => {
+                                      setShowChangeInput(false);
+                                      setChangeDescription('');
+                                      setChangeReport(null);
+                                    }}
+                                  >
+                                    取消
+                                  </Button>
+                                </div>
+                                
+                                {/* 变更报告显示 */}
+                                {changeReport && (
+                                  <div className="mt-4 p-4 bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-200 dark:border-amber-800">
+                                    <div className="prose dark:prose-invert max-w-none">
+                                      <ReactMarkdown>{changeReport}</ReactMarkdown>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
