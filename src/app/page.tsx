@@ -41,11 +41,12 @@ import {
   ChevronUp,
   ChevronRight,
   FolderOpen,
-  Filter
+  Filter,
+  Package
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText } from '@/lib/models';
-import { exportToExcel, exportToXMind, exportToPDF, copyToClipboard } from '@/lib/export-utils';
+import { exportToExcel, exportToXMind, exportToPDF, copyToClipboard, type ExportReport } from '@/lib/export-utils';
 import { OUTPUT_OPTIONS, getDefaultOutputs, getOutputsByCategory } from '@/lib/output-config';
 import { 
   initDB, 
@@ -60,6 +61,7 @@ import {
   type ReportRecord,
   type GroupedReports
 } from '@/lib/db';
+import { BatchExportDialog } from '@/components/BatchExportDialog';
 
 interface UploadedFile {
   file: File;
@@ -128,6 +130,9 @@ export default function Home() {
   const [changeDescription, setChangeDescription] = useState('');
   const [analyzingChange, setAnalyzingChange] = useState(false);
   const [changeReport, setChangeReport] = useState<string | null>(null);
+
+  // 批量导出状态
+  const [showBatchExport, setShowBatchExport] = useState(false);
 
   // 初始化数据库
   useEffect(() => {
@@ -1114,6 +1119,16 @@ export default function Home() {
                       <Button variant="outline" size="sm" onClick={handleExportMarkdown} className="gap-1">
                         <Download className="w-4 h-4" /> MD
                       </Button>
+                      {modelResults.filter(r => r.status === 'completed').length > 1 && (
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          onClick={() => setShowBatchExport(true)} 
+                          className="gap-1 text-purple-600 border-purple-300 hover:bg-purple-50"
+                        >
+                          <Package className="w-4 h-4" /> 批量导出
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1269,6 +1284,20 @@ export default function Home() {
             </span>
           </div>
         </div>
+
+        {/* 批量导出对话框 */}
+        <BatchExportDialog
+          open={showBatchExport}
+          onOpenChange={setShowBatchExport}
+          reports={modelResults
+            .filter(r => r.status === 'completed' && r.content)
+            .map(r => ({
+              modelId: r.modelId,
+              modelName: r.modelName,
+              content: r.content,
+            }))}
+          projectName={projectName}
+        />
       </div>
     </div>
   );
