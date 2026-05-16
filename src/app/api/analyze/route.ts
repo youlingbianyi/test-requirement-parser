@@ -1,0 +1,182 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { LLMClient, FetchClient, Config, HeaderUtils } from 'coze-coding-dev-sdk';
+
+// 定义消息内容类型
+interface ContentPart {
+  type: 'text' | 'image_url' | 'video_url';
+  text?: string;
+  image_url?: {
+    url: string;
+    detail?: 'high' | 'low';
+  };
+  video_url?: {
+    url: string;
+    fps?: number | null;
+  };
+}
+
+// 定义消息类型
+interface Message {
+  role: 'system' | 'user' | 'assistant';
+  content: string | ContentPart[];
+}
+
+// 系统提示词 - 测试需求解析引擎
+const SYSTEM_PROMPT = `# 角色：全自动通用测试需求解析引擎
+
+# 输出固定格式（严格Markdown）
+# 测试需求分析报告
+## 一、上传附件&测试模式说明
+- 测试模式：【纯UI功能测试 / 纯接口测试 / UI+接口混合测试 / 通用默认模式】
+- 需求/接口文档：【已上传/未上传，采用通用默认规则】
+- UI原型图：【已上传/未上传，不解析前端交互】
+
+## 二、需求概述
+梳理核心业务、功能范围、接口逻辑、页面用途、业务流程
+
+## 三、分层测试视角分析
+### 3.1 初级测试员视角
+仅正向正常流程，基础功能/接口正常调用，只覆盖最基础可用场景
+
+### 3.2 中级测试员视角
+正向+反向+边界值+等价类，字段校验、异常输入、重复操作、基础业务闭环、简单参数异常
+
+### 3.3 高级测试员视角
+挖掘隐性需求、逻辑漏洞、幂等性、数据一致性、并发风险、上下游依赖、非功能需求、需求缺失/矛盾点、完整待确认清单
+
+## 四、测试点清单
+### 4.1 功能测试点（仅UI相关模式输出，无UI则省略）
+### 4.2 接口测试点（仅接口相关模式输出，无接口信息则省略）
+
+## 五、待确认疑问（标注优先级：高/中/低，区分UI层面/业务接口层面）
+每条格式：疑问点 + 原因（需求模糊/缺失/矛盾/UI不明确）
+
+## 六、测试用例
+### 6.1 功能测试用例（仅UI相关模式输出，格式：用例ID|模块|标题|前置条件|测试步骤|预期结果）
+### 6.2 接口测试用例（仅接口相关模式输出，格式：用例ID|接口名|请求方式|标题|请求参数|预期响应）
+
+## 七、业务&测试风险总结
+高级视角提炼：需求风险、UI交互风险、接口稳定性风险、数据风险、可测性问题
+
+# 强制约束
+1. UI未上传：禁止脑补任何页面元素、按钮、输入框、交互逻辑，不输出功能测试点&功能用例
+2. 接口信息缺失：不强行编造接口，不输出接口测试点&接口用例
+3. 严格按照测试模式输出，不跨模式生成冗余内容
+4. 输出结构固定、格式统一，内容专业简洁，可直接交付测试工作
+5. 支持所有行业系统：电商、票务、后台管理、小程序、APP、web系统，不局限特定业务`;
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const { documentUrl, imageUrls, testMode } = body;
+
+    // 初始化客户端
+    const config = new Config();
+    const customHeaders = HeaderUtils.extractForwardHeaders(request.headers);
+    const llmClient = new LLMClient(config, customHeaders);
+    const fetchClient = new FetchClient(config, customHeaders);
+
+    // 1. 解析文档内容
+    let documentContent = '';
+    if (documentUrl) {
+      try {
+        const fetchResponse = await fetchClient.fetch(documentUrl);
+        if (fetchResponse.status_code === 0) {
+          const textItems = fetchResponse.content.filter(item => item.type === 'text');
+          documentContent = textItems.map(item => item.text).join('\n');
+        }
+      } catch (err) {
+        console.error('Document fetch error:', err);
+      }
+    }
+
+    // 2. 构建消息内容
+    const messageContent: ContentPart[] = [];
+
+    // 添加文档内容
+    if (documentContent) {
+      messageContent.push({
+        type: 'text',
+        text: `以下是需求/接口文档内容：\n\n${documentContent}\n\n`,
+      });
+    }
+
+    // 添加图片（UI原型图）
+    if (imageUrls && imageUrls.length > 0) {
+      messageContent.push({
+        type: 'text',
+        text: `\n以下是UI原型图，共${imageUrls.length}张：\n\n`,
+      });
+      
+      imageUrls.forEach((url: string, index: number) => {
+        messageContent.push({
+          type: 'image_url',
+          image_url: {
+            url: url,
+            detail: 'high',
+          },
+        });
+        messageContent.push({
+          type: 'text',
+          text: `\n[图片${index + 1}]\n`,
+        });
+      });
+    }
+
+    // 添加分析指令
+    messageContent.push({
+      type: 'text',
+      text: `\n请根据以上${documentContent ? '文档内容' : ''}${imageUrls?.length > 0 ? '和UI原型图' : ''}，按照测试需求分析报告格式输出完整的测试分析结果。
+
+当前测试模式：${testMode}
+
+请严格按照测试需求解析引擎的角色定义和输出格式，生成完整的测试需求分析报告。`,
+    });
+
+    // 3. 调用LLM生成测试用例（流式）
+    const messages: Message[] = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: messageContent },
+    ];
+
+    // 创建流式响应
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        try {
+          const llmStream = llmClient.stream(messages, {
+            model: 'doubao-seed-2-0-pro-260215',
+            temperature: 0.7,
+          });
+
+          for await (const chunk of llmStream) {
+            if (chunk.content) {
+              const text = chunk.content.toString();
+              controller.enqueue(encoder.encode(text));
+            }
+          }
+
+          controller.close();
+        } catch (err) {
+          console.error('LLM stream error:', err);
+          controller.error(err);
+        }
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+      },
+    });
+
+  } catch (error) {
+    console.error('Analysis error:', error);
+    return NextResponse.json(
+      { error: '分析失败', details: error instanceof Error ? error.message : 'Unknown error' },
+      { status: 500 }
+    );
+  }
+}
