@@ -22,10 +22,14 @@ import {
   Zap,
   DollarSign,
   Brain,
-  Star
+  Star,
+  FileSpreadsheet,
+  FileImage,
+  FileDown
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText, type ModelConfig } from '@/lib/models';
+import { exportToExcel, exportToXMind, exportToPDF, copyToClipboard } from '@/lib/export-utils';
 
 interface UploadedFile {
   file: File;
@@ -309,13 +313,30 @@ export default function Home() {
 
   // 复制结果
   const copyResult = useCallback(async (modelId: string, content: string) => {
-    await navigator.clipboard.writeText(content);
-    setCopied(modelId);
-    setTimeout(() => setCopied(null), 2000);
+    const success = await copyToClipboard(content);
+    if (success) {
+      setCopied(modelId);
+      setTimeout(() => setCopied(null), 2000);
+    }
   }, []);
 
-  // 导出结果
-  const exportResult = useCallback((modelName: string, content: string) => {
+  // 导出Excel
+  const handleExportExcel = useCallback((modelName: string, content: string) => {
+    exportToExcel(content, modelName, getTestMode());
+  }, [getTestMode]);
+
+  // 导出XMind思维导图
+  const handleExportXMind = useCallback((modelName: string, content: string) => {
+    exportToXMind(content, modelName, getTestMode());
+  }, [getTestMode]);
+
+  // 导出PDF
+  const handleExportPDF = useCallback(async (modelName: string, reportId: string) => {
+    await exportToPDF(reportId, modelName);
+  }, []);
+
+  // 导出Markdown
+  const handleExportMarkdown = useCallback((modelName: string, content: string) => {
     const blob = new Blob([content], { type: 'text/markdown' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -582,17 +603,52 @@ export default function Home() {
                         )}
                         {(result.status === 'completed' || result.status === 'streaming') && result.content && (
                           <>
-                            <div className="flex gap-1 mb-2">
-                              <Button variant="outline" size="sm" className="h-6 text-xs" onClick={() => copyResult(result.modelId, result.content)}>
+                            {/* 操作按钮区 */}
+                            <div className="flex flex-wrap gap-1 mb-2">
+                              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => copyResult(result.modelId, result.content)}>
                                 {copied === result.modelId ? <CheckCircle className="w-3 h-3 mr-1 text-green-600" /> : <Copy className="w-3 h-3 mr-1" />}
                                 {copied === result.modelId ? '已复制' : '复制'}
                               </Button>
-                              <Button variant="outline" size="sm" className="h-6 text-xs" onClick={() => exportResult(result.modelName, result.content)}>
-                                <Download className="w-3 h-3 mr-1" />导出
+                              <Button variant="outline" size="sm" className="h-7 text-xs bg-green-50 hover:bg-green-100 text-green-700 border-green-200" onClick={() => handleExportExcel(result.modelName, result.content)}>
+                                <FileSpreadsheet className="w-3 h-3 mr-1" />Excel
+                              </Button>
+                              <Button variant="outline" size="sm" className="h-7 text-xs bg-orange-50 hover:bg-orange-100 text-orange-700 border-orange-200" onClick={() => handleExportXMind(result.modelName, result.content)}>
+                                <FileImage className="w-3 h-3 mr-1" />思维导图
+                              </Button>
+                              <Button variant="outline" size="sm" className="h-7 text-xs bg-red-50 hover:bg-red-100 text-red-700 border-red-200" onClick={() => handleExportPDF(result.modelName, `report-${result.modelId}`)}>
+                                <FileDown className="w-3 h-3 mr-1" />PDF
+                              </Button>
+                              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleExportMarkdown(result.modelName, result.content)}>
+                                <Download className="w-3 h-3 mr-1" />MD
                               </Button>
                             </div>
-                            <div className="prose prose-slate dark:prose-invert max-w-none text-xs overflow-auto max-h-[450px] border rounded-lg p-3">
-                              <ReactMarkdown>{result.content}</ReactMarkdown>
+                            
+                            {/* 优先级图例 */}
+                            <div className="flex items-center gap-2 mb-2 p-2 bg-slate-50 dark:bg-slate-800 rounded text-xs">
+                              <span className="text-slate-500">用例优先级：</span>
+                              <Badge className="bg-red-500 text-white text-[10px]">P0 核心</Badge>
+                              <Badge className="bg-orange-500 text-white text-[10px]">P1 重要</Badge>
+                              <Badge className="bg-yellow-500 text-white text-[10px]">P2 一般</Badge>
+                              <Badge className="bg-slate-400 text-white text-[10px]">P3 低频</Badge>
+                            </div>
+                            
+                            {/* 报告内容 */}
+                            <div id={`report-${result.modelId}`} className="prose prose-slate dark:prose-invert max-w-none text-xs overflow-auto max-h-[420px] border rounded-lg p-3">
+                              <ReactMarkdown
+                                components={{
+                                  // 为优先级标签添加样式
+                                  code: ({ children, className }) => {
+                                    const text = String(children);
+                                    if (text === 'P0') return <Badge className="bg-red-500 text-white text-[10px] mx-0.5">P0</Badge>;
+                                    if (text === 'P1') return <Badge className="bg-orange-500 text-white text-[10px] mx-0.5">P1</Badge>;
+                                    if (text === 'P2') return <Badge className="bg-yellow-500 text-white text-[10px] mx-0.5">P2</Badge>;
+                                    if (text === 'P3') return <Badge className="bg-slate-400 text-white text-[10px] mx-0.5">P3</Badge>;
+                                    return <code className={className}>{children}</code>;
+                                  }
+                                }}
+                              >
+                                {result.content}
+                              </ReactMarkdown>
                             </div>
                           </>
                         )}

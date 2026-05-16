@@ -1,0 +1,400 @@
+'use client';
+
+import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
+
+// 解析Markdown表格数据
+function parseMarkdownTable(markdown: string, tableHeader: string): string[][] {
+  const lines = markdown.split('\n');
+  const result: string[][] = [];
+  let inTable = false;
+  let headers: string[] = [];
+  
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    
+    // 查找表格标题
+    if (line.includes(tableHeader)) {
+      inTable = true;
+      continue;
+    }
+    
+    // 遇到新标题，结束当前表格
+    if (inTable && line.startsWith('##')) {
+      break;
+    }
+    
+    if (inTable && line.startsWith('|')) {
+      const cells = line.split('|').filter(c => c.trim()).map(c => c.trim());
+      
+      // 跳过分隔行
+      if (cells.every(c => /^[-:]+$/.test(c))) {
+        continue;
+      }
+      
+      if (headers.length === 0) {
+        headers = cells;
+      } else {
+        result.push(cells);
+      }
+    }
+  }
+  
+  return result;
+}
+
+// 提取测试用例数据
+function extractTestCases(content: string, isFunctional: boolean): Array<{
+  id: string;
+  priority: string;
+  module: string;
+  title: string;
+  precondition: string;
+  steps: string;
+  expected: string;
+}> {
+  const cases: Array<{
+    id: string;
+    priority: string;
+    module: string;
+    title: string;
+    precondition: string;
+    steps: string;
+    expected: string;
+  }> = [];
+  
+  const section = isFunctional 
+    ? '### 7.1 功能测试用例' 
+    : '### 7.2 接口测试用例';
+  
+  const sectionStart = content.indexOf(section);
+  if (sectionStart === -1) return cases;
+  
+  const nextSection = content.indexOf('## ', sectionStart + 1);
+  const sectionContent = content.slice(
+    sectionStart, 
+    nextSection === -1 ? content.length : nextSection
+  );
+  
+  // 匹配表格行: | 用例ID | 优先级 | 模块 | ... |
+  const lines = sectionContent.split('\n');
+  
+  for (const line of lines) {
+    if (line.includes('|') && !line.includes('---')) {
+      const cells = line.split('|').filter(c => c.trim()).map(c => c.trim());
+      
+      // 功能测试用例: 用例ID|优先级|模块|标题|前置条件|测试步骤|预期结果
+      if (cells.length >= 7 && cells[0] !== '用例ID') {
+        cases.push({
+          id: cells[0],
+          priority: cells[1],
+          module: cells[2],
+          title: cells[3],
+          precondition: cells[4] || '',
+          steps: cells[5] || '',
+          expected: cells[6] || ''
+        });
+      }
+    }
+  }
+  
+  return cases;
+}
+
+// 导出Excel格式
+export async function exportToExcel(
+  content: string, 
+  modelName: string,
+  testMode: string
+): Promise<void> {
+  const workbook = XLSX.utils.book_new();
+  
+  // 1. 报告概览Sheet
+  const overviewData = [
+    ['测试需求分析报告'],
+    ['生成模型', modelName],
+    ['测试模式', testMode],
+    ['生成时间', new Date().toLocaleString('zh-CN')],
+    [],
+    ['一、需求概述'],
+    ...extractSection(content, '## 二、需求概述', '## 三').split('\n').map(l => [l]),
+    [],
+    ['九、业务&测试风险总结'],
+    ...extractSection(content, '## 九、业务&测试风险总结', '').split('\n').map(l => [l]),
+  ];
+  const overviewSheet = XLSX.utils.aoa_to_sheet(overviewData);
+  XLSX.utils.book_append_sheet(workbook, overviewSheet, '报告概览');
+  
+  // 2. 功能测试用例Sheet
+  const functionalCases = extractTestCases(content, true);
+  if (functionalCases.length > 0) {
+    const functionalData = [
+      ['用例ID', '优先级', '模块', '标题', '前置条件', '测试步骤', '预期结果'],
+      ...functionalCases.map(c => [c.id, c.priority, c.module, c.title, c.precondition, c.steps, c.expected])
+    ];
+    const functionalSheet = XLSX.utils.aoa_to_sheet(functionalData);
+    
+    // 设置列宽
+    functionalSheet['!cols'] = [
+      { wch: 12 }, { wch: 8 }, { wch: 15 }, { wch: 30 }, 
+      { wch: 25 }, { wch: 35 }, { wch: 30 }
+    ];
+    
+    XLSX.utils.book_append_sheet(workbook, functionalSheet, '功能测试用例');
+  }
+  
+  // 3. 接口测试用例Sheet
+  const apiCases = extractTestCases(content, false);
+  if (apiCases.length > 0) {
+    const apiData = [
+      ['用例ID', '优先级', '接口名', '请求方式', '标题', '请求参数', '预期响应'],
+      ...apiCases.map(c => [c.id, c.priority, c.module, c.title, c.precondition, c.steps, c.expected])
+    ];
+    const apiSheet = XLSX.utils.aoa_to_sheet(apiData);
+    
+    apiSheet['!cols'] = [
+      { wch: 12 }, { wch: 8 }, { wch: 20 }, { wch: 10 }, 
+      { wch: 25 }, { wch: 35 }, { wch: 30 }
+    ];
+    
+    XLSX.utils.book_append_sheet(workbook, apiSheet, '接口测试用例');
+  }
+  
+  // 4. 待确认疑问Sheet
+  const questionsSection = extractSection(content, '## 六、待确认疑问', '## 七');
+  if (questionsSection.trim()) {
+    const questionsData = questionsSection
+      .split('\n')
+      .filter(l => l.trim())
+      .map(l => [l.replace(/^[-*]\s*/, '')]);
+    const questionsSheet = XLSX.utils.aoa_to_sheet([
+      ['待确认疑问'],
+      ...questionsData
+    ]);
+    XLSX.utils.book_append_sheet(workbook, questionsSheet, '待确认疑问');
+  }
+  
+  // 5. 非功能测试点Sheet
+  const nonFunctionalSection = extractSection(content, '## 五、非功能测试点', '## 六');
+  if (nonFunctionalSection.trim()) {
+    const nonFunctionalData = nonFunctionalSection
+      .split('\n')
+      .filter(l => l.trim())
+      .map(l => [l]);
+    const nonFunctionalSheet = XLSX.utils.aoa_to_sheet([
+      ['非功能测试点'],
+      ...nonFunctionalData
+    ]);
+    XLSX.utils.book_append_sheet(workbook, nonFunctionalSheet, '非功能测试点');
+  }
+  
+  // 导出文件
+  const fileName = `测试需求分析报告_${modelName}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(workbook, fileName);
+}
+
+// 提取章节内容
+function extractSection(content: string, startMarker: string, endMarker: string): string {
+  const start = content.indexOf(startMarker);
+  if (start === -1) return '';
+  
+  let end = content.length;
+  if (endMarker) {
+    const endIndex = content.indexOf(endMarker, start + startMarker.length);
+    if (endIndex !== -1) {
+      end = endIndex;
+    }
+  }
+  
+  return content.slice(start + startMarker.length, end).trim();
+}
+
+// 导出XMind格式（生成Markdown思维导图文件）
+export async function exportToXMind(
+  content: string, 
+  modelName: string,
+  testMode: string
+): Promise<void> {
+  // 生成思维导图格式的Markdown
+  let xmindContent = `# 测试需求分析报告\n`;
+  xmindContent += `\n## 基本信息\n`;
+  xmindContent += `- 生成模型: ${modelName}\n`;
+  xmindContent += `- 测试模式: ${testMode}\n`;
+  xmindContent += `- 生成时间: ${new Date().toLocaleString('zh-CN')}\n`;
+  
+  // 需求概述
+  const overview = extractSection(content, '## 二、需求概述', '## 三');
+  if (overview) {
+    xmindContent += `\n## 需求概述\n`;
+    overview.split('\n').filter(l => l.trim()).forEach(line => {
+      xmindContent += `- ${line.replace(/^[-*]\s*/, '')}\n`;
+    });
+  }
+  
+  // 测试点清单
+  const testPoints = extractSection(content, '## 四、测试点清单', '## 五');
+  if (testPoints) {
+    xmindContent += `\n## 测试点清单\n`;
+    testPoints.split('\n').filter(l => l.trim()).forEach(line => {
+      if (line.startsWith('###')) {
+        xmindContent += `\n### ${line.replace(/^###\s*/, '')}\n`;
+      } else {
+        xmindContent += `- ${line.replace(/^[-*]\s*/, '')}\n`;
+      }
+    });
+  }
+  
+  // 非功能测试点
+  const nonFunctional = extractSection(content, '## 五、非功能测试点', '## 六');
+  if (nonFunctional) {
+    xmindContent += `\n## 非功能测试点\n`;
+    nonFunctional.split('\n').filter(l => l.trim()).forEach(line => {
+      if (line.startsWith('###')) {
+        xmindContent += `\n### ${line.replace(/^###\s*/, '')}\n`;
+      } else {
+        xmindContent += `- ${line.replace(/^[-*]\s*/, '')}\n`;
+      }
+    });
+  }
+  
+  // 功能测试用例
+  const functionalCases = extractTestCases(content, true);
+  if (functionalCases.length > 0) {
+    xmindContent += `\n## 功能测试用例\n`;
+    
+    // 按优先级分组
+    const p0Cases = functionalCases.filter(c => c.priority === 'P0');
+    const p1Cases = functionalCases.filter(c => c.priority === 'P1');
+    const p2Cases = functionalCases.filter(c => c.priority === 'P2');
+    const p3Cases = functionalCases.filter(c => c.priority === 'P3');
+    
+    if (p0Cases.length > 0) {
+      xmindContent += `\n### P0 - 核心用例\n`;
+      p0Cases.forEach(c => {
+        xmindContent += `- ${c.id}: ${c.title}\n`;
+      });
+    }
+    if (p1Cases.length > 0) {
+      xmindContent += `\n### P1 - 重要用例\n`;
+      p1Cases.forEach(c => {
+        xmindContent += `- ${c.id}: ${c.title}\n`;
+      });
+    }
+    if (p2Cases.length > 0) {
+      xmindContent += `\n### P2 - 一般用例\n`;
+      p2Cases.forEach(c => {
+        xmindContent += `- ${c.id}: ${c.title}\n`;
+      });
+    }
+    if (p3Cases.length > 0) {
+      xmindContent += `\n### P3 - 低频用例\n`;
+      p3Cases.forEach(c => {
+        xmindContent += `- ${c.id}: ${c.title}\n`;
+      });
+    }
+  }
+  
+  // 待确认疑问
+  const questions = extractSection(content, '## 六、待确认疑问', '## 七');
+  if (questions) {
+    xmindContent += `\n## 待确认疑问\n`;
+    questions.split('\n').filter(l => l.trim()).forEach(line => {
+      xmindContent += `- ${line.replace(/^[-*]\s*/, '')}\n`;
+    });
+  }
+  
+  // 风险总结
+  const risks = extractSection(content, '## 九、业务&测试风险总结', '');
+  if (risks) {
+    xmindContent += `\n## 风险总结\n`;
+    risks.split('\n').filter(l => l.trim()).forEach(line => {
+      xmindContent += `- ${line.replace(/^[-*]\s*/, '')}\n`;
+    });
+  }
+  
+  // 下载文件
+  const blob = new Blob([xmindContent], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `测试需求分析_${modelName}_${new Date().toISOString().slice(0, 10)}.md`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+// 导出PDF格式
+export async function exportToPDF(
+  elementId: string,
+  modelName: string
+): Promise<void> {
+  const element = document.getElementById(elementId);
+  if (!element) {
+    console.error('未找到报告元素');
+    return;
+  }
+  
+  // 使用html2canvas捕获内容
+  const canvas = await html2canvas(element, {
+    scale: 2,
+    useCORS: true,
+    logging: false,
+    backgroundColor: '#ffffff'
+  });
+  
+  const imgWidth = 210; // A4宽度(mm)
+  const pageHeight = 297; // A4高度(mm)
+  const imgHeight = (canvas.height * imgWidth) / canvas.width;
+  
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4'
+  });
+  
+  let heightLeft = imgHeight;
+  let position = 0;
+  
+  // 添加标题页
+  pdf.setFontSize(20);
+  pdf.text('测试需求分析报告', imgWidth / 2, 30, { align: 'center' });
+  pdf.setFontSize(12);
+  pdf.text(`生成模型: ${modelName}`, imgWidth / 2, 45, { align: 'center' });
+  pdf.text(`生成时间: ${new Date().toLocaleString('zh-CN')}`, imgWidth / 2, 55, { align: 'center' });
+  
+  // 添加内容
+  const imgData = canvas.toDataURL('image/png');
+  pdf.addPage();
+  pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+  heightLeft -= pageHeight;
+  
+  // 如果内容超过一页，分页处理
+  while (heightLeft > 0) {
+    position = heightLeft - imgHeight;
+    pdf.addPage();
+    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+    heightLeft -= pageHeight;
+  }
+  
+  // 保存PDF
+  pdf.save(`测试需求分析报告_${modelName}_${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+// 复制到剪贴板
+export async function copyToClipboard(content: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(content);
+    return true;
+  } catch {
+    // 降级方案
+    const textarea = document.createElement('textarea');
+    textarea.value = content;
+    document.body.appendChild(textarea);
+    textarea.select();
+    const success = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return success;
+  }
+}
