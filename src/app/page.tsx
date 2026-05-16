@@ -37,6 +37,7 @@ import {
   Search,
   CheckSquare,
   Square,
+  MinusSquare,
   ClipboardCheck,
   Gavel,
   ChevronDown,
@@ -51,7 +52,22 @@ import {
 import ReactMarkdown from 'react-markdown';
 import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText } from '@/lib/models';
 import { exportToExcel, exportToXMind, exportToPDF, copyToClipboard, type ExportReport } from '@/lib/export-utils';
-import { OUTPUT_OPTIONS, getDefaultOutputs, getOutputsByCategory } from '@/lib/output-config';
+import { 
+  OUTPUT_OPTIONS, 
+  type OutputOption,
+  getDefaultSelectedOutputs, 
+  getAdvancedOutputs,
+  getReviewOutputs,
+  getCoreOutputs,
+  getOutputsByCategory,
+  isAllAdvancedSelected,
+  isAllReviewSelected,
+  selectAllAdvanced,
+  deselectAllAdvanced,
+  selectAllReview,
+  deselectAllReview
+} from '@/lib/output-config';
+import { GeneratedFiles, generateFilesFromReport } from '@/components/GeneratedFiles';
 import { 
   initDB, 
   saveReport, 
@@ -95,7 +111,7 @@ export default function Home() {
   const [selectedModels, setSelectedModels] = useState<string[]>(['doubao-seed-2-0-pro-260215']);
 
   // 输出物选择状态
-  const [selectedOutputs, setSelectedOutputs] = useState<string[]>(getDefaultOutputs());
+  const [selectedOutputs, setSelectedOutputs] = useState<string[]>(getDefaultSelectedOutputs());
   
   // 项目名称
   const [projectName, setProjectName] = useState('');
@@ -356,11 +372,68 @@ export default function Home() {
     }
   };
 
-  // 开始分析
+  // 开始分析（合并识别和分析）
   const startAnalysis = async () => {
     if (selectedModels.length === 0) {
       alert('请至少选择一个模型');
       return;
+    }
+
+    // 如果开启智能模式且有文档，先进行识别
+    if (smartMode && (documentFiles.length > 0 || imageFiles.length > 0) && !documentAnalysis) {
+      setAnalyzingDocuments(true);
+      try {
+        const formData = new FormData();
+        
+        // 添加文档
+        const documentFilesToUpload = documentFiles.filter(f => f.file);
+        formData.append('documentCount', documentFilesToUpload.length.toString());
+        documentFilesToUpload.forEach((f, i) => {
+          if (f.file) formData.append(`document_${i}`, f.file);
+        });
+        
+        // 添加图片
+        const imageFilesToUpload = imageFiles.filter(f => f.file);
+        formData.append('imageCount', imageFilesToUpload.length.toString());
+        imageFilesToUpload.forEach((f, i) => {
+          if (f.file) formData.append(`image_${i}`, f.file);
+        });
+        
+        const response = await fetch('/api/analyze-document', {
+          method: 'POST',
+          body: formData,
+        });
+        
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.error || '智能识别失败');
+        }
+        
+        // 解析流式响应
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error('无法读取响应');
+        
+        let fullText = '';
+        const decoder = new TextDecoder();
+        
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          fullText += decoder.decode(value, { stream: true });
+        }
+        
+        // 尝试解析JSON
+        const jsonMatch = fullText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const analysis = JSON.parse(jsonMatch[0]);
+          setDocumentAnalysis(analysis);
+        }
+      } catch (err) {
+        console.error('智能识别失败:', err);
+        // 识别失败不影响后续分析
+      } finally {
+        setAnalyzingDocuments(false);
+      }
     }
 
     setAnalyzing(true);
@@ -662,7 +735,7 @@ export default function Home() {
     }
   };
 
-  const outputCategories = getOutputsByCategory();
+  const outputCategories = getOutputsByCategory() as { core: OutputOption[]; advanced: OutputOption[]; review: OutputOption[] };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-900 dark:to-slate-800">
@@ -1004,27 +1077,6 @@ export default function Home() {
                     onCheckedChange={setSmartMode}
                   />
                 </div>
-                {smartMode && (documentFiles.length > 0 || imageFiles.length > 0) && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="w-full"
-                    onClick={analyzeDocuments}
-                    disabled={analyzingDocuments}
-                  >
-                    {analyzingDocuments ? (
-                      <>
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                        识别中...
-                      </>
-                    ) : (
-                      <>
-                        <Search className="w-4 h-4 mr-2" />
-                        开始识别
-                      </>
-                    )}
-                  </Button>
-                )}
               </CardContent>
             </Card>
 
@@ -1122,7 +1174,7 @@ export default function Home() {
                 <div>
                   <div className="text-xs text-slate-500 mb-2">核心输出物（必选）</div>
                   <div className="space-y-1">
-                    {outputCategories.core.map(option => (
+                    {outputCategories.core.map((option: OutputOption) => (
                       <div key={option.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800">
                         <Checkbox checked={true} disabled />
                         <span className="text-sm">{option.icon} {option.name}</span>
@@ -1133,9 +1185,33 @@ export default function Home() {
                 
                 {/* 高级输出物 */}
                 <div>
-                  <div className="text-xs text-slate-500 mb-2">高级输出物（可选）</div>
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="text-xs text-slate-500">高级输出物（可选）</div>
+                    <button
+                      onClick={() => {
+                        if (isAllAdvancedSelected(selectedOutputs)) {
+                          setSelectedOutputs(prev => deselectAllAdvanced(prev));
+                        } else {
+                          setSelectedOutputs(prev => selectAllAdvanced(prev));
+                        }
+                      }}
+                      className="text-xs text-indigo-600 hover:text-indigo-700 flex items-center gap-1"
+                    >
+                      {isAllAdvancedSelected(selectedOutputs) ? (
+                        <>
+                          <MinusSquare className="w-3 h-3" />
+                          取消全选
+                        </>
+                      ) : (
+                        <>
+                          <CheckSquare className="w-3 h-3" />
+                          全选
+                        </>
+                      )}
+                    </button>
+                  </div>
                   <div className="space-y-1">
-                    {outputCategories.advanced.map(option => (
+                    {outputCategories.advanced.map((option: OutputOption) => (
                       <div 
                         key={option.id} 
                         className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
@@ -1154,9 +1230,33 @@ export default function Home() {
 
                 {/* 评审输出物 */}
                 <div>
-                  <div className="text-xs text-slate-500 mb-2">评审输出物（可选）</div>
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="text-xs text-slate-500">评审输出物（可选）</div>
+                    <button
+                      onClick={() => {
+                        if (isAllReviewSelected(selectedOutputs)) {
+                          setSelectedOutputs(prev => deselectAllReview(prev));
+                        } else {
+                          setSelectedOutputs(prev => selectAllReview(prev));
+                        }
+                      }}
+                      className="text-xs text-indigo-600 hover:text-indigo-700 flex items-center gap-1"
+                    >
+                      {isAllReviewSelected(selectedOutputs) ? (
+                        <>
+                          <MinusSquare className="w-3 h-3" />
+                          取消全选
+                        </>
+                      ) : (
+                        <>
+                          <CheckSquare className="w-3 h-3" />
+                          全选
+                        </>
+                      )}
+                    </button>
+                  </div>
                   <div className="space-y-1">
-                    {outputCategories.review.map(option => (
+                    {outputCategories.review.map((option: OutputOption) => (
                       <div 
                         key={option.id} 
                         className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
@@ -1228,9 +1328,14 @@ export default function Home() {
             <Button
               className="w-full h-12 text-lg"
               onClick={startAnalysis}
-              disabled={analyzing || uploading || selectedModels.length === 0}
+              disabled={analyzing || uploading || analyzingDocuments || selectedModels.length === 0}
             >
-              {analyzing ? (
+              {analyzingDocuments ? (
+                <>
+                  <Search className="w-5 h-5 mr-2 animate-pulse" />
+                  智能识别中...
+                </>
+              ) : analyzing ? (
                 <>
                   <Loader2 className="w-5 h-5 mr-2 animate-spin" />
                   分析中...
@@ -1243,7 +1348,7 @@ export default function Home() {
               ) : (
                 <>
                   <FileCheck className="w-5 h-5 mr-2" />
-                  开始分析
+                  {smartMode && (documentFiles.length > 0 || imageFiles.length > 0) ? '开始分析（含智能识别）' : '开始分析'}
                 </>
               )}
             </Button>

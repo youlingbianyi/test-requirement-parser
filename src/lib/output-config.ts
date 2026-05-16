@@ -9,10 +9,11 @@ export interface OutputOption {
   icon: string;
   required: boolean; // 是否必选
   category: 'core' | 'advanced' | 'review';
+  defaultSelected?: boolean; // 默认是否选中
 }
 
 export const OUTPUT_OPTIONS: OutputOption[] = [
-  // 核心输出物（必选）
+  // 核心输出物（必选，固定包含在主报告中）
   {
     id: 'overview',
     name: '需求概述',
@@ -20,6 +21,7 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '📋',
     required: true,
     category: 'core',
+    defaultSelected: true,
   },
   {
     id: 'testPoints',
@@ -28,6 +30,7 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '✓',
     required: true,
     category: 'core',
+    defaultSelected: true,
   },
   {
     id: 'testCases',
@@ -36,9 +39,10 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '📝',
     required: true,
     category: 'core',
+    defaultSelected: true,
   },
   
-  // 高级输出物（可选）
+  // 高级输出物（可选，默认全选）
   {
     id: 'layeredAnalysis',
     name: '分层测试视角',
@@ -46,6 +50,7 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '👥',
     required: false,
     category: 'advanced',
+    defaultSelected: true,
   },
   {
     id: 'nonFunctional',
@@ -54,6 +59,7 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '⚡',
     required: false,
     category: 'advanced',
+    defaultSelected: true,
   },
   {
     id: 'testData',
@@ -62,6 +68,7 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '🔢',
     required: false,
     category: 'advanced',
+    defaultSelected: true,
   },
   {
     id: 'questions',
@@ -70,6 +77,7 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '❓',
     required: false,
     category: 'advanced',
+    defaultSelected: true,
   },
   {
     id: 'risks',
@@ -78,9 +86,10 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '⚠️',
     required: false,
     category: 'advanced',
+    defaultSelected: true,
   },
   
-  // 评审输出物（可选）
+  // 评审输出物（可选，默认选中）
   {
     id: 'qualityCheck',
     name: '用例质量自检',
@@ -88,6 +97,7 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '🔍',
     required: false,
     category: 'review',
+    defaultSelected: true,
   },
   {
     id: 'caseReview',
@@ -96,62 +106,142 @@ export const OUTPUT_OPTIONS: OutputOption[] = [
     icon: '👨‍⚖️',
     required: false,
     category: 'review',
+    defaultSelected: true,
   },
 ];
 
-/**
- * 获取默认选中的输出物
- */
-export function getDefaultOutputs(): string[] {
-  return OUTPUT_OPTIONS.filter(opt => opt.required || opt.category === 'core').map(opt => opt.id);
-}
+// 获取各类输出物
+export const getCoreOutputs = () => OUTPUT_OPTIONS.filter(o => o.category === 'core');
+export const getAdvancedOutputs = () => OUTPUT_OPTIONS.filter(o => o.category === 'advanced');
+export const getReviewOutputs = () => OUTPUT_OPTIONS.filter(o => o.category === 'review');
 
-/**
- * 获取分类后的输出物
- */
-export function getOutputsByCategory(): Record<string, OutputOption[]> {
-  return {
-    core: OUTPUT_OPTIONS.filter(opt => opt.category === 'core'),
-    advanced: OUTPUT_OPTIONS.filter(opt => opt.category === 'advanced'),
-    review: OUTPUT_OPTIONS.filter(opt => opt.category === 'review'),
-  };
-}
+// 获取默认选中的输出物ID列表
+export const getDefaultSelectedOutputs = (): string[] => 
+  OUTPUT_OPTIONS.filter(o => o.defaultSelected).map(o => o.id);
 
-/**
- * 构建系统提示词，根据选中的输出物动态生成
- */
-export function buildPromptByOutputs(selectedOutputs: string[]): {
-  includedSections: string[];
-  excludedSections: string[];
-  promptInstruction: string;
-} {
-  const includedSections: string[] = [];
-  const excludedSections: string[] = [];
-  
-  const sectionMap: Record<string, { name: string; section: string }> = {
-    overview: { name: '需求概述', section: '二' },
-    layeredAnalysis: { name: '分层测试视角分析', section: '三' },
-    testPoints: { name: '测试点清单', section: '四' },
-    nonFunctional: { name: '非功能测试点', section: '五' },
-    questions: { name: '待确认疑问', section: '五' },
-    testCases: { name: '测试用例', section: '六' },
-    testData: { name: '测试数据建议', section: '七' },
-    risks: { name: '业务&测试风险总结', section: '八' },
-  };
-  
-  Object.entries(sectionMap).forEach(([id, info]) => {
-    if (selectedOutputs.includes(id)) {
-      includedSections.push(info.name);
-    } else {
-      excludedSections.push(info.name);
-    }
-  });
-  
-  let promptInstruction = '';
-  
-  if (excludedSections.length > 0) {
-    promptInstruction = `\n\n【重要】本次分析只需输出以下章节，其他章节请跳过不输出：\n需要输出：${includedSections.join('、')}\n跳过输出：${excludedSections.join('、')}`;
+// 兼容旧函数名
+export const getDefaultOutputs = getDefaultSelectedOutputs;
+
+// 获取高级输出物ID列表
+export const getAdvancedOutputIds = (): string[] => 
+  getAdvancedOutputs().map(o => o.id);
+
+// 获取评审输出物ID列表
+export const getReviewOutputIds = (): string[] => 
+  getReviewOutputs().map(o => o.id);
+
+// 检查是否全选了高级输出物
+export const isAllAdvancedSelected = (selectedIds: string[]): boolean => {
+  const advancedIds = getAdvancedOutputIds();
+  return advancedIds.every(id => selectedIds.includes(id));
+};
+
+// 检查是否全选了评审输出物
+export const isAllReviewSelected = (selectedIds: string[]): boolean => {
+  const reviewIds = getReviewOutputIds();
+  return reviewIds.every(id => selectedIds.includes(id));
+};
+
+// 全选高级输出物
+export const selectAllAdvanced = (currentSelected: string[]): string[] => {
+  const advancedIds = getAdvancedOutputIds();
+  const otherSelected = currentSelected.filter(id => !advancedIds.includes(id));
+  return [...otherSelected, ...advancedIds];
+};
+
+// 取消全选高级输出物
+export const deselectAllAdvanced = (currentSelected: string[]): string[] => {
+  const advancedIds = getAdvancedOutputIds();
+  return currentSelected.filter(id => !advancedIds.includes(id));
+};
+
+// 全选评审输出物
+export const selectAllReview = (currentSelected: string[]): string[] => {
+  const reviewIds = getReviewOutputIds();
+  const otherSelected = currentSelected.filter(id => !reviewIds.includes(id));
+  return [...otherSelected, ...reviewIds];
+};
+
+// 取消全选评审输出物
+export const deselectAllReview = (currentSelected: string[]): string[] => {
+  const reviewIds = getReviewOutputIds();
+  return currentSelected.filter(id => !reviewIds.includes(id));
+};
+
+// 按类别获取输出物
+export const getOutputsByCategory = (category?: 'core' | 'advanced' | 'review') => {
+  if (category) {
+    return OUTPUT_OPTIONS.filter(o => o.category === category);
   }
-  
-  return { includedSections, excludedSections, promptInstruction };
+  // 不传参数时返回按类别分组的对象
+  return {
+    core: OUTPUT_OPTIONS.filter(o => o.category === 'core'),
+    advanced: OUTPUT_OPTIONS.filter(o => o.category === 'advanced'),
+    review: OUTPUT_OPTIONS.filter(o => o.category === 'review'),
+  };
+};
+
+/**
+ * 生成文件配置
+ */
+export interface GeneratedFileConfig {
+  id: string;
+  name: string;           // 文件名模板
+  displayName: string;    // 显示名称
+  type: 'report' | 'testcase';
+  icon: string;
+  description: string;
+  exportFormats: string[];
 }
+
+// 最终生成的文件配置（方案A：2个文件）
+export const GENERATED_FILES: GeneratedFileConfig[] = [
+  {
+    id: 'mainReport',
+    name: '测试分析报告_{project}_{date}_{model}',
+    displayName: '测试分析报告',
+    type: 'report',
+    icon: '📄',
+    description: '包含需求概述、测试策略、测试数据、风险疑问、评审报告',
+    exportFormats: ['MD', 'PDF', 'Word'],
+  },
+  {
+    id: 'testCases',
+    name: '测试用例_{project}_{date}_{model}',
+    displayName: '测试用例',
+    type: 'testcase',
+    icon: '📊',
+    description: '功能测试用例、接口测试用例（Excel格式）',
+    exportFormats: ['Excel', 'XMind'],
+  },
+];
+
+// 生成文件名
+export const generateFileName = (
+  type: 'report' | 'testcase',
+  projectName: string,
+  modelName: string,
+  format: string = 'md'
+): string => {
+  const date = new Date();
+  const dateStr = date.toISOString().slice(0, 10).replace(/-/g, '');
+  const timeStr = date.toTimeString().slice(0, 5).replace(':', '');
+  
+  const fileConfig = GENERATED_FILES.find(f => f.type === type);
+  if (!fileConfig) return `unknown_${dateStr}_${timeStr}.${format}`;
+  
+  const baseName = fileConfig.name
+    .replace('{project}', projectName || '未命名项目')
+    .replace('{date}', `${dateStr}_${timeStr}`)
+    .replace('{model}', modelName || 'AI');
+  
+  const extMap: Record<string, string> = {
+    'MD': 'md',
+    'PDF': 'pdf',
+    'Word': 'docx',
+    'Excel': 'xlsx',
+    'XMind': 'xmind',
+  };
+  
+  return `${baseName}.${extMap[format] || format}`;
+};
