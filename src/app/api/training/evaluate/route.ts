@@ -1,93 +1,93 @@
 /**
- * 评估用户答案API - 用于训练模式
+ * 评估用户答案API - 用于训练模式（支持分步评估）
  */
 import { NextRequest } from 'next/server';
 import { LLMClient } from 'coze-coding-dev-sdk';
+import { SCORING_CRITERIA } from '@/lib/training-config';
 
 const llmClient = new LLMClient();
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-// 评分维度配置
-const SCORING_DIMENSIONS = {
-  requirement_analysis: [
-    { dimension: 'requirement_analysis', dimensionName: '需求理解', weight: 0.4, maxScore: 100 },
-    { dimension: 'risk_identification', dimensionName: '风险识别', weight: 0.3, maxScore: 100 },
-    { dimension: 'test_point', dimensionName: '测试点挖掘', weight: 0.3, maxScore: 100 },
-  ],
-  test_point: [
-    { dimension: 'test_point', dimensionName: '覆盖完整性', weight: 0.35, maxScore: 100 },
-    { dimension: 'test_point', dimensionName: '边界场景', weight: 0.25, maxScore: 100 },
-    { dimension: 'test_point', dimensionName: '异常场景', weight: 0.25, maxScore: 100 },
-    { dimension: 'non_functional', dimensionName: '非功能考虑', weight: 0.15, maxScore: 100 },
-  ],
-  test_case: [
-    { dimension: 'test_case', dimensionName: '格式规范', weight: 0.2, maxScore: 100 },
-    { dimension: 'test_case', dimensionName: '步骤清晰', weight: 0.25, maxScore: 100 },
-    { dimension: 'test_case', dimensionName: '预期明确', weight: 0.25, maxScore: 100 },
-    { dimension: 'test_point', dimensionName: '覆盖完整', weight: 0.3, maxScore: 100 },
-  ],
-  review: [
-    { dimension: 'requirement_analysis', dimensionName: '需求理解', weight: 0.3, maxScore: 100 },
-    { dimension: 'risk_identification', dimensionName: '风险意识', weight: 0.3, maxScore: 100 },
-    { dimension: 'test_case', dimensionName: '用例质量', weight: 0.4, maxScore: 100 },
-  ],
-};
-
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { userAnswer, referenceAnswer, trainingType } = body;
+    const { userAnswer, referenceAnswer, trainingType, currentStep, stepAnswers } = body;
 
-    if (!userAnswer) {
+    if (!userAnswer && !stepAnswers) {
       return Response.json({ error: '请提供用户答案' }, { status: 400 });
     }
 
-    const dimensions = SCORING_DIMENSIONS[trainingType as keyof typeof SCORING_DIMENSIONS] || 
-      SCORING_DIMENSIONS.requirement_analysis;
+    const criteria = SCORING_CRITERIA[trainingType as keyof typeof SCORING_CRITERIA] || 
+      SCORING_CRITERIA.requirement_analysis;
+
+    // 构建评分标准说明
+    const criteriaDescription = criteria.map(c => 
+      `- ${c.name}（${c.maxScore}分，权重${Math.round(c.weight * 100)}%）：${c.description}`
+    ).join('\n');
 
     const systemPrompt = `你是一位资深测试工程师培训师，负责评估学员的测试能力。
 
-请对比学员答案和参考答案，给出专业的评估。
+## 评分标准（必须严格遵守）
+${criteriaDescription}
 
-评估要求：
-1. 指出学员答案的优点
-2. 指出学员答案的不足和遗漏
-3. 给出具体的改进建议
-4. 对每个维度打分（0-100分）
+## 评估要求
+1. 对每个评分维度给出具体分数（0-满分）
+2. 计算加权总分（总分 = 各维度得分 × 权重之和）
+3. 指出学员答案的优点（至少2条）
+4. 指出学员答案的不足和遗漏（具体、可操作）
+5. 给出具体的改进建议（针对每个不足给出建议）
 
-输出格式：
-## 评估报告
+## 输出格式（严格遵守）
 
-### 📊 总体评分：XX分
-
-### ✅ 优点
-- ...
-- ...
-
-### ⚠️ 不足与遗漏
-- ...
-- ...
-
-### 💡 改进建议
-- ...
-- ...
+### 📊 总体评分：XX分/100分
 
 ### 📐 维度得分
-| 维度 | 得分 | 满分 | 权重 |
+| 维度 | 得分 | 满分 | 说明 |
 |------|------|------|------|
-| ${dimensions.map(d => `${d.dimensionName} | - | ${d.maxScore} | ${Math.round(d.weight * 100)}%`).join('\n| ')} |
+| 核心业务识别 | 20 | 25 | 准确识别了主要业务，但遗漏了XXX |
+| ... | ... | ... | ... |
 
-请确保评分客观公正，建议具体可行。`;
+### ✅ 优点
+1. ...
+2. ...
 
-    const userPrompt = `【参考答案】
+### ⚠️ 不足与遗漏
+1. ...
+2. ...
+
+### 💡 改进建议
+1. ...
+2. ...
+
+### 🎯 下次练习建议
+建议重点练习：XXX（当前得分最低的维度）`;
+
+    // 构建用户提示
+    let userPrompt = '';
+    
+    if (stepAnswers && Object.keys(stepAnswers).length > 0) {
+      // 分步训练模式
+      userPrompt = `【参考答案】
+${referenceAnswer || '（无参考答案，请根据专业知识评估）'}
+
+【学员分步答案】
+${Object.entries(stepAnswers).map(([step, answer]) => 
+  `步骤${step}：\n${answer}`
+).join('\n\n')}
+
+请按照评分标准评估学员答案。`;
+    } else {
+      // 单步模式
+      userPrompt = `【参考答案】
 ${referenceAnswer || '（无参考答案，请根据专业知识评估）'}
 
 【学员答案】
 ${userAnswer}
 
-请评估学员答案的质量。`;
+请按照评分标准评估学员答案。`;
+    }
 
     // 调用LLM
     const messages: Array<{ role: 'system' | 'user'; content: string }> = [

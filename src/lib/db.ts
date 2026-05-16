@@ -3,10 +3,11 @@
  */
 
 const DB_NAME = 'TestCaseAnalyzerDB';
-const DB_VERSION = 2; // 升级版本以支持训练记录
+const DB_VERSION = 3; // 升级版本以支持错题本
 const STORE_NAME = 'reports';
 const TRAINING_STORE_NAME = 'trainingRecords';
 const PROFILE_STORE_NAME = 'userProfile';
+const WEAKNESS_STORE_NAME = 'weaknessRecords'; // 错题/弱项记录
 
 export interface ReportRecord {
   id: string;
@@ -70,6 +71,273 @@ export interface UserProfile {
   updatedAt: number;
 }
 
+// 错题/弱项记录
+export interface WeaknessRecord {
+  id: string;
+  trainingRecordId: string; // 关联的训练记录ID
+  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+  dimension: string; // 弱项维度
+  dimensionName: string;
+  weaknessPoint: string; // 具体弱项描述
+  userAnswer: string; // 用户当时的答案
+  referenceAnswer: string; // 参考答案
+  suggestion: string; // 改进建议
+  score: number; // 该维度得分
+  maxScore: number; // 该维度满分
+  practiceCount: number; // 专项练习次数
+  lastPracticeAt?: number; // 上次专项练习时间
+  createdAt: number;
+}
+
+// 别名导出，方便使用
+export type WeakPoint = WeaknessRecord;
+
+// 分步训练配置
+export interface StepTrainingConfig {
+  type: 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+  steps: TrainingStep[];
+}
+
+export interface TrainingStep {
+  id: string;
+  title: string;
+  description: string;
+  placeholder: string;
+  hint: string;
+  weight: number; // 该步骤在总分中的权重
+  scoringCriteria: ScoringCriterion[];
+}
+
+export interface ScoringCriterion {
+  item: string;
+  description: string;
+  points: number;
+}
+
+// 训练类型对应的评分标准
+export const SCORING_STANDARDS: Record<string, ScoringCriterion[]> = {
+  requirement_analysis: [
+    { item: '核心业务识别', description: '是否准确识别主要业务场景', points: 25 },
+    { item: '功能范围覆盖', description: '是否列出所有主要功能模块', points: 25 },
+    { item: '角色识别', description: '是否识别所有用户角色和权限', points: 20 },
+    { item: '接口逻辑', description: '是否理解数据流转和接口调用', points: 15 },
+    { item: '表达清晰度', description: '是否简洁、准确、无歧义', points: 15 },
+  ],
+  test_point: [
+    { item: '功能测试点', description: '覆盖所有功能场景的测试点', points: 30 },
+    { item: '边界值测试', description: '包含边界值和临界值测试', points: 20 },
+    { item: '异常场景', description: '覆盖异常和错误处理场景', points: 20 },
+    { item: '接口测试点', description: '接口参数、返回值、异常处理', points: 15 },
+    { item: '优先级标注', description: '合理标注测试点优先级', points: 15 },
+  ],
+  test_case: [
+    { item: '用例格式', description: 'ID、标题、前置条件、步骤、预期结果完整', points: 25 },
+    { item: '步骤可执行', description: '测试步骤清晰、无歧义、可执行', points: 25 },
+    { item: '预期结果明确', description: '预期结果可验证、可量化', points: 20 },
+    { item: '优先级合理', description: 'P0-P3优先级标注合理', points: 15 },
+    { item: '覆盖全面', description: '覆盖正常、异常、边界场景', points: 15 },
+  ],
+  review: [
+    { item: '回答准确性', description: '回答内容准确、专业', points: 30 },
+    { item: '逻辑清晰', description: '回答逻辑清晰、有条理', points: 25 },
+    { item: '沟通表达', description: '表达清晰、易懂', points: 20 },
+    { item: '应变能力', description: '能够应对追问和质疑', points: 15 },
+    { item: '专业度', description: '展现测试专业素养', points: 10 },
+  ],
+};
+
+// 分步训练配置
+export const STEP_TRAINING_CONFIGS: Record<string, TrainingStep[]> = {
+  requirement_analysis: [
+    {
+      id: 'step1',
+      title: '核心业务',
+      description: '这个系统/功能是做什么的？核心业务场景是什么？',
+      placeholder: '例如：这是一个电商下单功能，核心业务场景是用户选择商品后提交订单并完成支付...',
+      hint: '思考：系统主要解决什么问题？用户最常用的场景是什么？',
+      weight: 25,
+      scoringCriteria: [{ item: '核心业务识别', description: '准确描述核心业务场景', points: 25 }],
+    },
+    {
+      id: 'step2',
+      title: '用户角色',
+      description: '涉及哪些用户角色？每个角色有什么权限？',
+      placeholder: '例如：普通用户（浏览、下单）、管理员（审核、配置）、客服（退款处理）...',
+      hint: '思考：谁会使用这个系统？不同角色的操作权限有什么区别？',
+      weight: 20,
+      scoringCriteria: [{ item: '角色识别', description: '识别所有用户角色和权限', points: 20 }],
+    },
+    {
+      id: 'step3',
+      title: '功能范围',
+      description: '有哪些主要功能模块？每个模块做什么？',
+      placeholder: '例如：\n1. 商品展示模块 - 展示商品列表和详情\n2. 购物车模块 - 添加/删除商品、计算价格...',
+      hint: '思考：系统可以做什么？有哪些功能入口？',
+      weight: 25,
+      scoringCriteria: [{ item: '功能范围覆盖', description: '列出所有主要功能模块', points: 25 }],
+    },
+    {
+      id: 'step4',
+      title: '数据流转',
+      description: '数据如何流转？涉及哪些接口调用？',
+      placeholder: '例如：用户下单 → 创建订单记录 → 调用库存服务扣减库存 → 调用支付服务...',
+      hint: '思考：数据从哪里来？到哪里去？中间经过哪些处理？',
+      weight: 15,
+      scoringCriteria: [{ item: '接口逻辑', description: '理解数据流转和接口调用', points: 15 }],
+    },
+    {
+      id: 'step5',
+      title: '补充信息',
+      description: '还有其他重要信息需要记录吗？（业务规则、约束条件等）',
+      placeholder: '例如：\n- 订单30分钟未支付自动取消\n- 同一用户每日下单上限100单...',
+      hint: '思考：有什么特殊规则？有什么限制条件？',
+      weight: 15,
+      scoringCriteria: [{ item: '表达清晰度', description: '简洁、准确、无歧义', points: 15 }],
+    },
+  ],
+  test_point: [
+    {
+      id: 'step1',
+      title: '功能测试点',
+      description: '列出所有功能场景的测试点（正常流程 + 主功能）',
+      placeholder: '例如：\n- 正常下单流程\n- 修改购物车数量\n- 应用优惠券...',
+      hint: '思考：用户能做什么操作？每个操作有什么结果？',
+      weight: 30,
+      scoringCriteria: [{ item: '功能测试点', description: '覆盖所有功能场景', points: 30 }],
+    },
+    {
+      id: 'step2',
+      title: '边界值测试',
+      description: '列出边界值和临界值测试点',
+      placeholder: '例如：\n- 购买数量：1、最大值、超出最大值\n- 价格：0.01、整数、多位小数...',
+      hint: '思考：数值、字符、时间等字段的最大最小值是什么？',
+      weight: 20,
+      scoringCriteria: [{ item: '边界值测试', description: '边界值和临界值测试', points: 20 }],
+    },
+    {
+      id: 'step3',
+      title: '异常场景',
+      description: '列出异常和错误处理场景',
+      placeholder: '例如：\n- 库存不足时下单\n- 支付超时\n- 网络断开...',
+      hint: '思考：什么情况下会出错？系统如何处理？',
+      weight: 20,
+      scoringCriteria: [{ item: '异常场景', description: '异常和错误处理场景', points: 20 }],
+    },
+    {
+      id: 'step4',
+      title: '接口测试点',
+      description: '列出接口相关的测试点',
+      placeholder: '例如：\n- 接口参数校验\n- 接口返回值验证\n- 接口异常处理...',
+      hint: '思考：有哪些API？参数是什么？返回什么？',
+      weight: 15,
+      scoringCriteria: [{ item: '接口测试点', description: '接口测试相关', points: 15 }],
+    },
+    {
+      id: 'step5',
+      title: '优先级标注',
+      description: '为测试点标注优先级（P0核心/P1重要/P2一般/P3低）',
+      placeholder: '例如：\n- P0: 正常下单流程（核心功能）\n- P1: 优惠券使用（影响转化）...',
+      hint: '思考：哪些测试点最重要？哪些必须优先执行？',
+      weight: 15,
+      scoringCriteria: [{ item: '优先级标注', description: '合理标注优先级', points: 15 }],
+    },
+  ],
+  test_case: [
+    {
+      id: 'step1',
+      title: '用例基本信息',
+      description: '填写用例ID、标题和前置条件',
+      placeholder: '用例ID: TC_001\n标题: 正常下单流程测试\n前置条件: 用户已登录、商品有库存、地址已填写',
+      hint: '前置条件要完整，包括账号状态、数据准备等',
+      weight: 25,
+      scoringCriteria: [{ item: '用例格式', description: 'ID、标题、前置条件完整', points: 25 }],
+    },
+    {
+      id: 'step2',
+      title: '测试步骤',
+      description: '编写详细的测试步骤（每步一个操作）',
+      placeholder: '步骤1: 进入商品详情页\n步骤2: 点击"立即购买"\n步骤3: 选择收货地址\n步骤4: 点击"提交订单"...',
+      hint: '每一步只写一个操作，不要合并多个操作',
+      weight: 25,
+      scoringCriteria: [{ item: '步骤可执行', description: '测试步骤清晰可执行', points: 25 }],
+    },
+    {
+      id: 'step3',
+      title: '预期结果',
+      description: '编写明确可验证的预期结果',
+      placeholder: '预期结果:\n1. 订单创建成功，订单号显示\n2. 库存扣减正确\n3. 跳转到支付页面\n4. 收到下单成功通知',
+      hint: '预期结果要具体、可验证、能量化',
+      weight: 20,
+      scoringCriteria: [{ item: '预期结果明确', description: '预期结果可验证', points: 20 }],
+    },
+    {
+      id: 'step4',
+      title: '优先级和标签',
+      description: '标注用例优先级和相关标签',
+      placeholder: '优先级: P0（核心功能，必须测试）\n标签: 下单、支付、核心流程',
+      hint: 'P0=核心功能，P1=重要功能，P2=一般功能，P3=低频场景',
+      weight: 15,
+      scoringCriteria: [{ item: '优先级合理', description: 'P0-P3优先级标注合理', points: 15 }],
+    },
+    {
+      id: 'step5',
+      title: '补充场景',
+      description: '是否需要补充异常场景或边界场景？',
+      placeholder: '补充场景建议：\n- 库存不足场景\n- 地址未填写场景\n- 支付超时场景...',
+      hint: '一个核心用例可以派生出多个异常/边界用例',
+      weight: 15,
+      scoringCriteria: [{ item: '覆盖全面', description: '覆盖正常、异常、边界', points: 15 }],
+    },
+  ],
+  review: [
+    {
+      id: 'step1',
+      title: '理解问题',
+      description: '复述评审人员的问题，确保理解正确',
+      placeholder: '您的意思是...，我理解对吗？',
+      hint: '先确认理解是否正确，避免答非所问',
+      weight: 10,
+      scoringCriteria: [{ item: '专业度', description: '展现测试专业素养', points: 10 }],
+    },
+    {
+      id: 'step2',
+      title: '回答问题',
+      description: '清晰、有条理地回答问题',
+      placeholder: '关于这个问题，我的回答是：\n1. ...\n2. ...\n3. ...',
+      hint: '用第一、第二、第三的方式组织回答',
+      weight: 30,
+      scoringCriteria: [{ item: '回答准确性', description: '回答内容准确专业', points: 30 }],
+    },
+    {
+      id: 'step3',
+      title: '补充说明',
+      description: '补充相关的考虑或建议',
+      placeholder: '另外，考虑到...，我建议...',
+      hint: '展示你的思考深度和专业性',
+      weight: 25,
+      scoringCriteria: [{ item: '逻辑清晰', description: '回答逻辑清晰有条理', points: 25 }],
+    },
+    {
+      id: 'step4',
+      title: '确认和记录',
+      description: '确认评审人员是否还有疑问，记录需要跟进的事项',
+      placeholder: '请问还有其他疑问吗？\n需要我后续补充：\n1. ...\n2. ...',
+      hint: '展现主动性和责任心',
+      weight: 20,
+      scoringCriteria: [{ item: '沟通表达', description: '表达清晰易懂', points: 20 }],
+    },
+    {
+      id: 'step5',
+      title: '总结',
+      description: '总结本次回答的要点',
+      placeholder: '总结一下：\n1. 我确认了...\n2. 我会补充...\n3. 我建议...',
+      hint: '简洁有力的总结，展现专业素养',
+      weight: 15,
+      scoringCriteria: [{ item: '应变能力', description: '应对追问和质疑', points: 15 }],
+    },
+  ],
+};
+
 let dbInstance: IDBDatabase | null = null;
 
 /**
@@ -116,6 +384,14 @@ export function initDB(): Promise<IDBDatabase> {
       // 用户能力档案存储
       if (!db.objectStoreNames.contains(PROFILE_STORE_NAME)) {
         db.createObjectStore(PROFILE_STORE_NAME, { keyPath: 'id' });
+      }
+      
+      // 错题本存储
+      if (!db.objectStoreNames.contains(WEAKNESS_STORE_NAME)) {
+        const weakStore = db.createObjectStore(WEAKNESS_STORE_NAME, { keyPath: 'id' });
+        weakStore.createIndex('trainingType', 'trainingType', { unique: false });
+        weakStore.createIndex('dimension', 'dimension', { unique: false });
+        weakStore.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
   });
@@ -646,4 +922,165 @@ export async function getTrainingStats(): Promise<{
     typeDistribution,
     recentTrend: recentTrend.slice(-7),
   };
+}
+
+// ==================== 错题本和弱项相关方法 ====================
+
+/**
+ * 保存弱项记录
+ */
+export async function saveWeakPoint(weakPoint: Omit<WeaknessRecord, 'id' | 'createdAt'>): Promise<string> {
+  const db = await initDB();
+  const id = `weak_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  
+  const record: WeaknessRecord = {
+    ...weakPoint,
+    id,
+    createdAt: Date.now(),
+  };
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([WEAKNESS_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(WEAKNESS_STORE_NAME);
+    const request = store.add(record);
+
+    request.onsuccess = () => resolve(id);
+    request.onerror = () => reject(new Error('保存弱项记录失败'));
+  });
+}
+
+/**
+ * 获取所有弱项记录
+ */
+export async function getAllWeakPoints(): Promise<WeaknessRecord[]> {
+  const db = await initDB();
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([WEAKNESS_STORE_NAME], 'readonly');
+    const store = transaction.objectStore(WEAKNESS_STORE_NAME);
+    const request = store.getAll();
+
+    request.onsuccess = () => {
+      const results = request.result || [];
+      // 按时间倒序排列
+      results.sort((a, b) => b.createdAt - a.createdAt);
+      resolve(results);
+    };
+    request.onerror = () => reject(new Error('获取弱项记录失败'));
+  });
+}
+
+/**
+ * 获取各维度的平均得分率
+ */
+export async function getDimensionScoreRates(): Promise<Record<string, number>> {
+  const records = await getAllTrainingRecords();
+  
+  if (records.length === 0) {
+    return {
+      requirementAnalysis: 0,
+      testPointMining: 0,
+      testCaseWriting: 0,
+      nonFunctional: 0,
+      riskIdentification: 0,
+    };
+  }
+  
+  const dimensionScores: Record<string, number[]> = {
+    requirementAnalysis: [],
+    testPointMining: [],
+    testCaseWriting: [],
+    nonFunctional: [],
+    riskIdentification: [],
+  };
+  
+  // 维度映射
+  const dimensionMap: Record<string, keyof typeof dimensionScores> = {
+    'requirement_analysis': 'requirementAnalysis',
+    'test_point': 'testPointMining',
+    'test_case': 'testCaseWriting',
+    'non_functional': 'nonFunctional',
+    'risk_identification': 'riskIdentification',
+  };
+  
+  records.forEach(record => {
+    record.scores.forEach(score => {
+      const dimKey = dimensionMap[score.dimension];
+      if (dimKey) {
+        dimensionScores[dimKey].push(score.score);
+      }
+    });
+  });
+  
+  const result: Record<string, number> = {};
+  Object.entries(dimensionScores).forEach(([dim, scores]) => {
+    if (scores.length > 0) {
+      result[dim] = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
+    } else {
+      result[dim] = 0;
+    }
+  });
+  
+  return result;
+}
+
+/**
+ * 获取弱项维度（得分率低于60%的维度）
+ */
+export async function getWeakDimensions(): Promise<{ dimension: string; scoreRate: number }[]> {
+  const scoreRates = await getDimensionScoreRates();
+  
+  const weakDimensions: { dimension: string; scoreRate: number }[] = [];
+  
+  const dimensionNames: Record<string, string> = {
+    requirementAnalysis: '需求分析',
+    testPointMining: '测试点挖掘',
+    testCaseWriting: '用例编写',
+    nonFunctional: '非功能测试',
+    riskIdentification: '风险识别',
+  };
+  
+  Object.entries(scoreRates).forEach(([dim, rate]) => {
+    if (rate < 60) {
+      weakDimensions.push({
+        dimension: dimensionNames[dim] || dim,
+        scoreRate: rate,
+      });
+    }
+  });
+  
+  // 按得分率升序排列（最弱的在前）
+  return weakDimensions.sort((a, b) => a.scoreRate - b.scoreRate);
+}
+
+/**
+ * 删除弱项记录
+ */
+export async function deleteWeakPoint(id: string): Promise<void> {
+  const db = await initDB();
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([WEAKNESS_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(WEAKNESS_STORE_NAME);
+    const request = store.delete(id);
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('删除弱项记录失败'));
+  });
+}
+
+/**
+ * 清空所有弱项记录
+ */
+export async function clearAllWeakPoints(): Promise<void> {
+  const db = await initDB();
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([WEAKNESS_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(WEAKNESS_STORE_NAME);
+    const request = store.clear();
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('清空弱项记录失败'));
+  });
 }
