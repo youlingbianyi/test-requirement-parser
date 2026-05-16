@@ -69,7 +69,10 @@ const SYSTEM_PROMPT = `# 角色：全自动通用测试需求解析引擎
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { documentUrls = [], imageUrls = [], testMode } = body;
+    const { documentUrls = [], imageUrls = [], testMode, modelId } = body;
+
+    // 使用指定的模型，默认使用推荐模型
+    const selectedModel = modelId || 'doubao-seed-2-0-pro-260215';
 
     // 初始化客户端
     const config = new Config();
@@ -154,7 +157,7 @@ export async function POST(request: NextRequest) {
       async start(controller) {
         try {
           const llmStream = llmClient.stream(messages, {
-            model: 'doubao-seed-2-0-pro-260215',
+            model: selectedModel,
             temperature: 0.7,
           });
 
