@@ -191,6 +191,96 @@ export async function clearAllReports(): Promise<void> {
 }
 
 /**
+ * 搜索报告
+ */
+export interface SearchParams {
+  keyword?: string;
+  projectName?: string;
+  testMode?: string;
+  startDate?: number;
+  endDate?: number;
+}
+
+export async function searchReports(params: SearchParams): Promise<ReportRecord[]> {
+  const allReports = await getAllReports();
+  
+  return allReports.filter(report => {
+    // 关键词搜索（搜索项目名称和报告内容）
+    if (params.keyword) {
+      const keyword = params.keyword.toLowerCase();
+      const matchProject = report.projectName.toLowerCase().includes(keyword);
+      const matchContent = report.reportContent.toLowerCase().includes(keyword);
+      if (!matchProject && !matchContent) return false;
+    }
+    
+    // 项目名称筛选
+    if (params.projectName && report.projectName !== params.projectName) {
+      return false;
+    }
+    
+    // 测试模式筛选
+    if (params.testMode && report.testMode !== params.testMode) {
+      return false;
+    }
+    
+    // 日期范围筛选
+    if (params.startDate && report.createdAt < params.startDate) {
+      return false;
+    }
+    if (params.endDate && report.createdAt > params.endDate) {
+      return false;
+    }
+    
+    return true;
+  });
+}
+
+/**
+ * 获取所有项目名称列表
+ */
+export async function getAllProjectNames(): Promise<string[]> {
+  const reports = await getAllReports();
+  const projectNames = new Set(reports.map(r => r.projectName).filter(Boolean));
+  return Array.from(projectNames).sort();
+}
+
+/**
+ * 按项目分组获取报告
+ */
+export interface GroupedReports {
+  projectName: string;
+  reports: ReportRecord[];
+  count: number;
+  latestTime: number;
+}
+
+export async function getReportsGroupedByProject(): Promise<GroupedReports[]> {
+  const reports = await getAllReports();
+  const groups: Map<string, ReportRecord[]> = new Map();
+  
+  reports.forEach(report => {
+    const name = report.projectName || '未命名项目';
+    if (!groups.has(name)) {
+      groups.set(name, []);
+    }
+    groups.get(name)!.push(report);
+  });
+  
+  const result: GroupedReports[] = [];
+  groups.forEach((projectReports, projectName) => {
+    result.push({
+      projectName,
+      reports: projectReports,
+      count: projectReports.length,
+      latestTime: Math.max(...projectReports.map(r => r.createdAt)),
+    });
+  });
+  
+  // 按最新时间排序
+  return result.sort((a, b) => b.latestTime - a.latestTime);
+}
+
+/**
  * 按项目名称分组获取报告
  */
 export async function getReportsByProject(): Promise<Map<string, ReportRecord[]>> {
@@ -206,18 +296,4 @@ export async function getReportsByProject(): Promise<Map<string, ReportRecord[]>
   });
   
   return grouped;
-}
-
-/**
- * 搜索报告
- */
-export async function searchReports(keyword: string): Promise<ReportRecord[]> {
-  const reports = await getAllReports();
-  const lowerKeyword = keyword.toLowerCase();
-  
-  return reports.filter(report => 
-    report.projectName.toLowerCase().includes(lowerKeyword) ||
-    report.reportContent.toLowerCase().includes(lowerKeyword) ||
-    report.documentNames.some(name => name.toLowerCase().includes(lowerKeyword))
-  );
 }

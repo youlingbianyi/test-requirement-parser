@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Inspector } from 'react-dev-inspector';
+import ClientProviders from '@/components/ClientProviders';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -66,8 +67,10 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`antialiased`}>
-        {isDev && <Inspector />}
-        {children}
+        <ClientProviders>
+          {isDev && <Inspector />}
+          {children}
+        </ClientProviders>
       </body>
     </html>
   );

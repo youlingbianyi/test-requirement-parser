@@ -36,7 +36,12 @@ import {
   CheckSquare,
   Square,
   ClipboardCheck,
-  Gavel
+  Gavel,
+  ChevronDown,
+  ChevronUp,
+  ChevronRight,
+  FolderOpen,
+  Filter
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText } from '@/lib/models';
@@ -49,7 +54,11 @@ import {
   getReport, 
   deleteReport, 
   clearAllReports,
-  type ReportRecord 
+  searchReports,
+  getAllProjectNames,
+  getReportsGroupedByProject,
+  type ReportRecord,
+  type GroupedReports
 } from '@/lib/db';
 
 interface UploadedFile {
@@ -101,6 +110,19 @@ export default function Home() {
   const [qualityChecking, setQualityChecking] = useState(false);
   const [caseReviewing, setCaseReviewing] = useState(false);
 
+  // 文件列表展开状态
+  const [documentsExpanded, setDocumentsExpanded] = useState(true);
+  const [imagesExpanded, setImagesExpanded] = useState(true);
+
+  // 历史记录搜索和筛选状态
+  const [historySearchKeyword, setHistorySearchKeyword] = useState('');
+  const [historyFilterProject, setHistoryFilterProject] = useState('');
+  const [historyFilterMode, setHistoryFilterMode] = useState('');
+  const [projectNames, setProjectNames] = useState<string[]>([]);
+  const [groupedHistory, setGroupedHistory] = useState<GroupedReports[]>([]);
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
+  const [groupByProject, setGroupByProject] = useState(true);
+
   // 初始化数据库
   useEffect(() => {
     initDB().catch(console.error);
@@ -112,10 +134,49 @@ export default function Home() {
     try {
       const records = await getAllReports();
       setHistoryRecords(records);
+      
+      // 加载项目名称列表
+      const names = await getAllProjectNames();
+      setProjectNames(names);
+      
+      // 加载分组数据
+      const grouped = await getReportsGroupedByProject();
+      setGroupedHistory(grouped);
     } catch (error) {
       console.error('加载历史记录失败:', error);
     }
   };
+
+  // 搜索历史记录
+  const handleHistorySearch = useCallback(async () => {
+    try {
+      const results = await searchReports({
+        keyword: historySearchKeyword || undefined,
+        projectName: historyFilterProject || undefined,
+        testMode: historyFilterMode || undefined,
+      });
+      setHistoryRecords(results);
+      
+      // 更新分组数据
+      const grouped = await getReportsGroupedByProject();
+      setGroupedHistory(grouped);
+    } catch (error) {
+      console.error('搜索历史记录失败:', error);
+    }
+  }, [historySearchKeyword, historyFilterProject, historyFilterMode]);
+
+  // 切换项目展开状态
+  const toggleProjectExpand = useCallback((projectName: string) => {
+    setExpandedProjects(prev => {
+      const newSet = new Set(prev);
+      if (newSet.has(projectName)) {
+        newSet.delete(projectName);
+      } else {
+        newSet.add(projectName);
+      }
+      return newSet;
+    });
+  }, []);
 
   // 测试模式识别
   const getTestMode = useCallback(() => {
@@ -529,17 +590,115 @@ export default function Home() {
               </div>
             </CardHeader>
             <CardContent>
+              {/* 搜索和筛选 */}
+              <div className="flex flex-wrap gap-2 mb-4">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <Input
+                    placeholder="搜索项目名称..."
+                    value={historySearchKeyword}
+                    onChange={(e) => setHistorySearchKeyword(e.target.value)}
+                    className="pl-8"
+                  />
+                </div>
+                <select
+                  value={historyFilterProject}
+                  onChange={(e) => setHistoryFilterProject(e.target.value)}
+                  className="px-3 py-2 border rounded-md text-sm bg-background"
+                >
+                  <option value="">全部项目</option>
+                  {projectNames.map(name => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+                <select
+                  value={historyFilterMode}
+                  onChange={(e) => setHistoryFilterMode(e.target.value)}
+                  className="px-3 py-2 border rounded-md text-sm bg-background"
+                >
+                  <option value="">全部模式</option>
+                  <option value="纯UI功能测试">纯UI功能测试</option>
+                  <option value="纯接口测试">纯接口测试</option>
+                  <option value="UI+接口混合测试">UI+接口混合测试</option>
+                  <option value="通用默认模式">通用默认模式</option>
+                </select>
+                <Button variant="outline" size="sm" onClick={handleHistorySearch}>
+                  <Filter className="w-4 h-4 mr-1" /> 筛选
+                </Button>
+                <Button 
+                  variant="ghost" 
+                  size="sm" 
+                  onClick={() => setGroupByProject(!groupByProject)}
+                >
+                  {groupByProject ? '按时间' : '按项目'}
+                </Button>
+              </div>
+
               {historyRecords.length === 0 ? (
                 <p className="text-slate-500 text-center py-8">暂无历史记录</p>
+              ) : groupByProject ? (
+                /* 按项目分组显示 */
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {groupedHistory.map(group => (
+                    <div key={group.projectName} className="border rounded-lg">
+                      <div 
+                        className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800 cursor-pointer"
+                        onClick={() => toggleProjectExpand(group.projectName)}
+                      >
+                        <div className="flex items-center gap-2">
+                          <FolderOpen className="w-4 h-4 text-amber-500" />
+                          <span className="font-medium">{group.projectName}</span>
+                          <Badge variant="secondary">{group.count}</Badge>
+                        </div>
+                        <div className="flex items-center gap-2 text-sm text-slate-500">
+                          <span>{new Date(group.latestTime).toLocaleDateString()}</span>
+                          {expandedProjects.has(group.projectName) ? (
+                            <ChevronUp className="w-4 h-4" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4" />
+                          )}
+                        </div>
+                      </div>
+                      {expandedProjects.has(group.projectName) && (
+                        <div className="p-2 space-y-1">
+                          {group.reports.map(record => (
+                            <div 
+                              key={record.id}
+                              className="flex items-center justify-between p-2 hover:bg-slate-50 dark:hover:bg-slate-800 rounded"
+                            >
+                              <div className="flex-1 min-w-0">
+                                <div className="text-sm text-slate-500 truncate">
+                                  {record.modelName} · {record.testMode}
+                                </div>
+                                <div className="text-xs text-slate-400">
+                                  {new Date(record.createdAt).toLocaleString()}
+                                </div>
+                              </div>
+                              <div className="flex gap-1">
+                                <Button size="sm" variant="ghost" onClick={() => loadHistoryRecord(record)}>
+                                  <Eye className="w-4 h-4" />
+                                </Button>
+                                <Button size="sm" variant="ghost" className="text-red-500" onClick={() => deleteHistoryRecord(record.id)}>
+                                  <Trash2 className="w-4 h-4" />
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               ) : (
-                <div className="space-y-2 max-h-64 overflow-y-auto">
+                /* 按时间列表显示 */
+                <div className="space-y-2 max-h-80 overflow-y-auto">
                   {historyRecords.map(record => (
                     <div 
                       key={record.id}
                       className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800 rounded-lg"
                     >
-                      <div className="flex-1">
-                        <div className="font-medium">{record.projectName}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="font-medium truncate">{record.projectName}</div>
                         <div className="text-sm text-slate-500">
                           {record.modelName} · {record.testMode} · {new Date(record.createdAt).toLocaleString()}
                         </div>
@@ -584,12 +743,26 @@ export default function Home() {
                   <CardTitle className="text-sm flex items-center gap-2">
                     <FileText className="w-4 h-4 text-blue-500" />
                     需求/接口文档
+                    {documentFiles.length > 0 && (
+                      <Badge variant="secondary" className="ml-1">{documentFiles.length}</Badge>
+                    )}
                   </CardTitle>
-                  {documentFiles.length > 0 && (
-                    <Button variant="ghost" size="sm" onClick={clearDocuments}>
-                      <X className="w-4 h-4" />
-                    </Button>
-                  )}
+                  <div className="flex gap-1">
+                    {documentFiles.length > 0 && (
+                      <>
+                        <Button 
+                          variant="ghost" 
+                          size="sm" 
+                          onClick={() => setDocumentsExpanded(!documentsExpanded)}
+                        >
+                          {documentsExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={clearDocuments}>
+                          <X className="w-4 h-4" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 <CardDescription>
                   支持 PDF、Word、TXT、Markdown、ZIP压缩包
@@ -601,13 +774,13 @@ export default function Home() {
                   <span className="text-sm text-slate-500">点击或拖拽上传</span>
                   <input type="file" multiple accept=".pdf,.doc,.docx,.txt,.md,.zip,.rar,.7z" className="hidden" onChange={handleDocumentUpload} />
                 </label>
-                {documentFiles.length > 0 && (
-                  <div className="mt-3 space-y-1">
+                {documentFiles.length > 0 && documentsExpanded && (
+                  <div className="mt-3 space-y-1 max-h-40 overflow-y-auto">
                     {documentFiles.map((file, index) => (
                       <div key={index} className="flex items-center justify-between text-sm p-2 bg-slate-50 dark:bg-slate-800 rounded">
-                        <span className="flex items-center gap-1 truncate">
-                          {file.isArchive ? <FileArchive className="w-4 h-4 text-amber-500" /> : <FileCheck className="w-4 h-4 text-green-500" />}
-                          {file.file.name}
+                        <span className="flex items-center gap-1 truncate max-w-[180px]">
+                          {file.isArchive ? <FileArchive className="w-4 h-4 text-amber-500 flex-shrink-0" /> : <FileCheck className="w-4 h-4 text-green-500 flex-shrink-0" />}
+                          <span className="truncate" title={file.file.name}>{file.file.name}</span>
                         </span>
                         <Button variant="ghost" size="sm" onClick={() => removeDocument(index)}>
                           <X className="w-3 h-3" />
@@ -626,12 +799,26 @@ export default function Home() {
                   <CardTitle className="text-sm flex items-center gap-2">
                     <ImageIcon className="w-4 h-4 text-purple-500" />
                     UI原型图
+                    {imageFiles.length > 0 && (
+                      <Badge variant="secondary" className="ml-1">{imageFiles.length}</Badge>
+                    )}
                   </CardTitle>
-                  {imageFiles.length > 0 && (
-                    <Button variant="ghost" size="sm" onClick={clearImages}>
-                      <X className="w-4 h-4" />
-                    </Button>
-                  )}
+                  <div className="flex gap-1">
+                    {imageFiles.length > 0 && (
+                      <>
+                        <Button 
+                          variant="ghost" 
+                          size="sm" 
+                          onClick={() => setImagesExpanded(!imagesExpanded)}
+                        >
+                          {imagesExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={clearImages}>
+                          <X className="w-4 h-4" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 <CardDescription>
                   支持 PNG、JPG、JPEG、GIF、WebP、ZIP压缩包
@@ -643,8 +830,8 @@ export default function Home() {
                   <span className="text-sm text-slate-500">点击或拖拽上传</span>
                   <input type="file" multiple accept="image/*,.zip,.rar,.7z" className="hidden" onChange={handleImageUpload} />
                 </label>
-                {imageFiles.length > 0 && (
-                  <div className="mt-3 grid grid-cols-3 gap-2">
+                {imageFiles.length > 0 && imagesExpanded && (
+                  <div className="mt-3 grid grid-cols-3 gap-2 max-h-40 overflow-y-auto">
                     {imageFiles.map((file, index) => (
                       <div key={index} className="relative group">
                         {file.preview ? (
