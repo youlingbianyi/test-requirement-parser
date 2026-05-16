@@ -3,12 +3,13 @@
  */
 
 const DB_NAME = 'TestCaseAnalyzerDB';
-const DB_VERSION = 4; // 升级版本以支持收藏功能
+const DB_VERSION = 5; // 升级版本以支持草稿存储
 const STORE_NAME = 'reports';
 const TRAINING_STORE_NAME = 'trainingRecords';
 const PROFILE_STORE_NAME = 'userProfile';
 const WEAKNESS_STORE_NAME = 'weaknessRecords'; // 错题/弱项记录
 const FAVORITE_STORE_NAME = 'favoriteRecords'; // 收藏记录
+const DRAFT_STORE_NAME = 'trainingDrafts'; // 训练草稿
 
 export interface ReportRecord {
   id: string;
@@ -106,6 +107,41 @@ export interface FavoriteRecord {
   note?: string; // 用户笔记
   tags?: string[]; // 标签
   createdAt: number;
+}
+
+// 训练草稿（用于自动保存和恢复）
+export interface TrainingDraft {
+  id: string;
+  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+  sourceType: 'history' | 'upload';
+  sourceReportId?: string; // 来自历史报告的ID
+  projectName?: string;
+  documentNames: string[];
+  imageNames: string[];
+  documentUrls?: string[];
+  imageUrls?: string[];
+  stepAnswers: Record<string, string>; // 各步骤答案
+  currentStep: number; // 当前步骤
+  timerSeconds: number; // 计时器秒数
+  referenceContent?: string; // 已生成的参考答案
+  savedAt: number; // 保存时间
+}
+
+// 导出数据结构
+export interface ExportData {
+  version: number;
+  exportedAt: number;
+  exportInfo: {
+    totalTrainings: number;
+    totalScore: number;
+    avgScore: number;
+    level: number;
+  };
+  trainingRecords: TrainingRecord[];
+  userProfile: UserProfile | null;
+  weakPoints: WeaknessRecord[];
+  favorites: FavoriteRecord[];
+  historyReports: ReportRecord[];
 }
 
 // 分步训练配置
@@ -415,6 +451,13 @@ export function initDB(): Promise<IDBDatabase> {
         const favStore = db.createObjectStore(FAVORITE_STORE_NAME, { keyPath: 'id' });
         favStore.createIndex('trainingType', 'trainingType', { unique: false });
         favStore.createIndex('createdAt', 'createdAt', { unique: false });
+      }
+      
+      // 草稿存储
+      if (!db.objectStoreNames.contains(DRAFT_STORE_NAME)) {
+        const draftStore = db.createObjectStore(DRAFT_STORE_NAME, { keyPath: 'id' });
+        draftStore.createIndex('trainingType', 'trainingType', { unique: false });
+        draftStore.createIndex('savedAt', 'savedAt', { unique: false });
       }
     };
   });
@@ -1238,5 +1281,266 @@ export async function deleteFavorite(id: string): Promise<void> {
 
     request.onsuccess = () => resolve();
     request.onerror = () => reject(new Error('删除收藏失败'));
+  });
+}
+
+// ==================== 草稿存储 ====================
+
+/**
+ * 保存训练草稿
+ */
+export async function saveTrainingDraft(draft: Omit<TrainingDraft, 'id' | 'savedAt'>): Promise<string> {
+  const db = await initDB();
+  const id = `draft_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  
+  const record: TrainingDraft = {
+    ...draft,
+    id,
+    savedAt: Date.now(),
+  };
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([DRAFT_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(DRAFT_STORE_NAME);
+    
+    // 先删除该训练类型的旧草稿
+    const index = store.index('trainingType');
+    const deleteRequest = index.openCursor(IDBKeyRange.only(draft.trainingType));
+    
+    deleteRequest.onsuccess = () => {
+      const cursor = deleteRequest.result;
+      if (cursor) {
+        cursor.delete();
+        cursor.continue();
+      } else {
+        // 删除完成后保存新草稿
+        const addRequest = store.add(record);
+        addRequest.onsuccess = () => resolve(id);
+        addRequest.onerror = () => reject(new Error('保存草稿失败'));
+      }
+    };
+    deleteRequest.onerror = () => reject(new Error('清理旧草稿失败'));
+  });
+}
+
+/**
+ * 获取最新的训练草稿
+ */
+export async function getLatestDraft(trainingType?: string): Promise<TrainingDraft | null> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([DRAFT_STORE_NAME], 'readonly');
+    const store = transaction.objectStore(DRAFT_STORE_NAME);
+    const request = store.getAll();
+
+    request.onsuccess = () => {
+      let drafts = request.result as TrainingDraft[];
+      
+      if (trainingType) {
+        drafts = drafts.filter(d => d.trainingType === trainingType);
+      }
+      
+      // 按保存时间倒序，返回最新的
+      drafts.sort((a, b) => b.savedAt - a.savedAt);
+      resolve(drafts.length > 0 ? drafts[0] : null);
+    };
+    request.onerror = () => reject(new Error('获取草稿失败'));
+  });
+}
+
+/**
+ * 删除训练草稿
+ */
+export async function deleteDraft(id: string): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([DRAFT_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(DRAFT_STORE_NAME);
+    const request = store.delete(id);
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('删除草稿失败'));
+  });
+}
+
+/**
+ * 清除所有草稿
+ */
+export async function clearAllDrafts(): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([DRAFT_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(DRAFT_STORE_NAME);
+    const request = store.clear();
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('清除草稿失败'));
+  });
+}
+
+// ==================== 数据导出/导入 ====================
+
+/**
+ * 导出所有训练数据
+ */
+export async function exportAllData(): Promise<ExportData> {
+  const [trainingRecords, userProfile, weakPoints, favorites, historyReports] = await Promise.all([
+    getAllTrainingRecords(),
+    getUserProfile(),
+    getAllWeakPoints(),
+    getAllFavorites(),
+    getAllReports(),
+  ]);
+
+  const totalScore = trainingRecords.reduce((sum, r) => sum + r.totalScore, 0);
+  const avgScore = trainingRecords.length > 0 ? Math.round(totalScore / trainingRecords.length) : 0;
+
+  return {
+    version: 1,
+    exportedAt: Date.now(),
+    exportInfo: {
+      totalTrainings: trainingRecords.length,
+      totalScore,
+      avgScore,
+      level: userProfile?.level || 1,
+    },
+    trainingRecords,
+    userProfile,
+    weakPoints,
+    favorites,
+    historyReports,
+  };
+}
+
+/**
+ * 生成导出文件名
+ */
+export function generateExportFileName(data: ExportData): string {
+  const date = new Date(data.exportedAt);
+  const dateStr = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+  const timeStr = `${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}`;
+  
+  return `训练数据_${dateStr}_${timeStr}_Lv${data.exportInfo.level}_${data.exportInfo.totalTrainings}次_${data.exportInfo.avgScore}分.json`;
+}
+
+/**
+ * 导入数据
+ */
+export async function importData(
+  data: ExportData, 
+  mode: 'merge' | 'overwrite' = 'merge'
+): Promise<{ success: boolean; imported: { trainings: number; reports: number; weakPoints: number; favorites: number } }> {
+  const db = await initDB();
+  
+  // 验证数据格式
+  if (!data.version || !data.trainingRecords) {
+    throw new Error('无效的备份文件格式');
+  }
+
+  // 如果是覆盖模式，先清除所有数据
+  if (mode === 'overwrite') {
+    await Promise.all([
+      clearStore(TRAINING_STORE_NAME),
+      clearStore(PROFILE_STORE_NAME),
+      clearStore(WEAKNESS_STORE_NAME),
+      clearStore(FAVORITE_STORE_NAME),
+      clearStore(STORE_NAME),
+    ]);
+  }
+
+  // 导入训练记录
+  let importedTrainings = 0;
+  for (const record of data.trainingRecords) {
+    try {
+      await saveTrainingRecord(record);
+      importedTrainings++;
+    } catch (e) {
+      // 跳过重复或无效记录
+      console.warn('导入训练记录失败:', record.id, e);
+    }
+  }
+
+  // 导入用户档案
+  if (data.userProfile) {
+    await saveUserProfile(data.userProfile);
+  }
+
+  // 导入弱项记录
+  let importedWeakPoints = 0;
+  for (const wp of data.weakPoints || []) {
+    try {
+      await saveWeakPoint(wp);
+      importedWeakPoints++;
+    } catch (e) {
+      console.warn('导入弱项记录失败:', wp.id, e);
+    }
+  }
+
+  // 导入收藏
+  let importedFavorites = 0;
+  for (const fav of data.favorites || []) {
+    try {
+      await saveFavorite(fav);
+      importedFavorites++;
+    } catch (e) {
+      console.warn('导入收藏失败:', fav.id, e);
+    }
+  }
+
+  // 导入历史报告
+  let importedReports = 0;
+  for (const report of data.historyReports || []) {
+    try {
+      const { id, createdAt, updatedAt, ...reportData } = report;
+      await saveReport(reportData);
+      importedReports++;
+    } catch (e) {
+      console.warn('导入报告失败:', report.id, e);
+    }
+  }
+
+  return {
+    success: true,
+    imported: {
+      trainings: importedTrainings,
+      reports: importedReports,
+      weakPoints: importedWeakPoints,
+      favorites: importedFavorites,
+    },
+  };
+}
+
+/**
+ * 清空指定存储
+ */
+async function clearStore(storeName: string): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([storeName], 'readwrite');
+    const store = transaction.objectStore(storeName);
+    const request = store.clear();
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error(`清空${storeName}失败`));
+  });
+}
+
+/**
+ * 保存用户档案（导入用）
+ */
+async function saveUserProfile(profile: UserProfile): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([PROFILE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(PROFILE_STORE_NAME);
+    const request = store.put(profile);
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('保存用户档案失败'));
   });
 }

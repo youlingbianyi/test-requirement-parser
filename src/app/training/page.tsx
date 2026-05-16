@@ -7,7 +7,7 @@ import {
   BookOpen, FileText, Target, Trophy, Upload, History, ChevronRight, CheckCircle,
   PlayCircle, Clock, Trash2, Award, BarChart3, AlertCircle, ChevronDown, ChevronUp,
   Lightbulb, RefreshCw, Star, X, Zap, Timer, Pause, Play, TrendingUp, Heart, GitCompare,
-  Sparkles
+  Sparkles, Download, Save, RotateCcw, FileDown, FileUp
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,7 +28,9 @@ import {
   ReportRecord, TrainingRecord, UserProfile, TrainingScore, WeakPoint,
   getAllReports, getAllTrainingRecords, getUserProfile, saveTrainingRecord,
   deleteTrainingRecord, updateProfileFromTraining, getTrainingStats,
-  getAllWeakPoints, saveWeakPoint
+  getAllWeakPoints, saveWeakPoint, TrainingDraft, getLatestDraft, 
+  saveTrainingDraft, deleteDraft, exportAllData, importData, 
+  generateExportFileName, ExportData
 } from '@/lib/db';
 import {
   TRAINING_STEPS, SCORING_CRITERIA, TrainingTypeId, getStepsForType, getCriteriaForType, ScoringCriterion,
@@ -94,6 +96,16 @@ export default function TrainingPage() {
   const [compareRecords, setCompareRecords] = useState<TrainingRecord[]>([]);
   const [viewingFavorite, setViewingFavorite] = useState<TrainingRecord | null>(null);
 
+  // 草稿相关状态
+  const [currentDraft, setCurrentDraft] = useState<TrainingDraft | null>(null);
+  const [showDraftRecovery, setShowDraftRecovery] = useState(false);
+  const [lastSaveTime, setLastSaveTime] = useState<number | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // 导出/导入状态
+  const [showExportDialog, setShowExportDialog] = useState(false);
+  const [importing, setImporting] = useState(false);
+
   // 加载数据
   useEffect(() => {
     loadData();
@@ -113,6 +125,9 @@ export default function TrainingPage() {
       setUserProfile(profile);
       setTrainingStats(stats);
       setWeakPoints(weak);
+      
+      // 检查是否有未完成的草稿
+      await checkDraft();
     } catch (error) {
       console.error('加载数据失败:', error);
     }
@@ -175,6 +190,93 @@ export default function TrainingPage() {
       if (interval) clearInterval(interval);
     };
   }, [trainingPhase, showThinkingTips]);
+
+  // 草稿自动保存（每30秒）
+  useEffect(() => {
+    if (trainingPhase !== 'answer' || !selectedTrainingType || !selectedReport) return;
+
+    const saveDraft = async () => {
+      if (Object.keys(stepAnswers).length === 0 && timerSeconds === 0) return;
+      
+      setIsSaving(true);
+      try {
+        const draftId = await saveTrainingDraft({
+          trainingType: selectedTrainingType,
+          sourceType: selectedSource,
+          sourceReportId: selectedReport?.id,
+          projectName: selectedReport?.projectName,
+          documentNames: selectedReport?.documentNames || [],
+          imageNames: selectedReport?.imageNames || [],
+          documentUrls: selectedReport?.documentUrls,
+          imageUrls: selectedReport?.imageUrls,
+          stepAnswers,
+          currentStep,
+          timerSeconds,
+          referenceContent: referenceAnswer,
+        });
+        
+        setLastSaveTime(Date.now());
+        console.log('草稿已自动保存:', draftId);
+      } catch (error) {
+        console.error('保存草稿失败:', error);
+      } finally {
+        setIsSaving(false);
+      }
+    };
+
+    const interval = setInterval(saveDraft, 30000); // 每30秒保存一次
+    
+    return () => {
+      clearInterval(interval);
+    };
+  }, [trainingPhase, selectedTrainingType, selectedReport, selectedSource, stepAnswers, currentStep, timerSeconds, referenceAnswer]);
+
+  // 检查是否有未完成的草稿
+  const checkDraft = async () => {
+    try {
+      const draft = await getLatestDraft();
+      if (draft && draft.stepAnswers && Object.keys(draft.stepAnswers).length > 0) {
+        setCurrentDraft(draft);
+        setShowDraftRecovery(true);
+      }
+    } catch (error) {
+      console.error('检查草稿失败:', error);
+    }
+  };
+
+  // 恢复草稿
+  const recoverDraft = async () => {
+    if (!currentDraft) return;
+    
+    setSelectedTrainingType(currentDraft.trainingType);
+    setSelectedSource(currentDraft.sourceType);
+    setStepAnswers(currentDraft.stepAnswers);
+    setCurrentStep(currentDraft.currentStep);
+    setTimerSeconds(currentDraft.timerSeconds);
+    if (currentDraft.referenceContent) {
+      setReferenceAnswer(currentDraft.referenceContent);
+    }
+    
+    // 查找对应的历史报告
+    if (currentDraft.sourceReportId) {
+      const report = historyReports.find(r => r.id === currentDraft!.sourceReportId);
+      if (report) {
+        setSelectedReport(report);
+      }
+    }
+    
+    setTrainingPhase('answer');
+    setShowDraftRecovery(false);
+  };
+
+  // 放弃草稿
+  const discardDraft = async () => {
+    if (currentDraft) {
+      await deleteDraft(currentDraft.id);
+    }
+    setCurrentDraft(null);
+    setShowDraftRecovery(false);
+  };
   
   // 用户输入时重置空闲时间
   const handleAnswerChange = (value: string) => {
@@ -233,6 +335,70 @@ export default function TrainingPage() {
       reason: `你的「${weakest.dimensionName}」维度得分较低（${weakest.score}分），建议加强练习`,
       difficulty: weakest.score < 50 ? 'easy' : 'medium' as const
     };
+  };
+
+  // 导出数据
+  const handleExport = async () => {
+    try {
+      const data = await exportAllData();
+      const fileName = generateExportFileName(data);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      
+      setShowExportDialog(false);
+    } catch (error) {
+      console.error('导出失败:', error);
+      alert('导出失败，请重试');
+    }
+  };
+
+  // 导入数据
+  const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setImporting(true);
+    try {
+      const text = await file.text();
+      const data: ExportData = JSON.parse(text);
+      
+      const confirmOverwrite = confirm(
+        `检测到备份文件：\n` +
+        `- 训练次数：${data.exportInfo?.totalTrainings || 0} 次\n` +
+        `- 平均得分：${data.exportInfo?.avgScore || 0} 分\n` +
+        `- 等级：Lv.${data.exportInfo?.level || 1}\n\n` +
+        `选择"确定"合并数据，选择"取消"覆盖当前数据`
+      );
+      
+      const mode = confirmOverwrite ? 'merge' : 'overwrite';
+      const result = await importData(data, mode);
+      
+      alert(
+        `导入成功！\n` +
+        `- 训练记录：${result.imported.trainings} 条\n` +
+        `- 历史报告：${result.imported.reports} 条\n` +
+        `- 弱项记录：${result.imported.weakPoints} 条\n` +
+        `- 收藏记录：${result.imported.favorites} 条`
+      );
+      
+      // 重新加载数据
+      await loadData();
+    } catch (error) {
+      console.error('导入失败:', error);
+      alert('导入失败，请检查文件格式是否正确');
+    } finally {
+      setImporting(false);
+      // 清空文件选择
+      event.target.value = '';
+    }
   };
   
   // P2: 计算成长曲线数据
@@ -416,6 +582,12 @@ export default function TrainingPage() {
         }
       }
 
+      // 清除草稿
+      if (currentDraft) {
+        await deleteDraft(currentDraft.id);
+        setCurrentDraft(null);
+      }
+
       // 重新加载数据
       await loadData();
       setTrainingPhase('evaluate');
@@ -438,7 +610,13 @@ export default function TrainingPage() {
   };
 
   // 重新开始
-  const resetTraining = () => {
+  const resetTraining = async () => {
+    // 清除草稿
+    if (currentDraft) {
+      await deleteDraft(currentDraft.id);
+      setCurrentDraft(null);
+    }
+    
     setSelectedReport(null);
     setSelectedTrainingType('');
     setUserAnswer('');
@@ -447,6 +625,11 @@ export default function TrainingPage() {
     setEvaluation('');
     setTrainingPhase('select');
     setCurrentStep(0);
+    setTimerSeconds(0);
+    setTimerRunning(false);
+    setLastSaveTime(null);
+    setShowThinkingTips(false);
+    setIdleTime(0);
   };
 
   // 开始弱项专项训练
@@ -496,12 +679,88 @@ export default function TrainingPage() {
 
       <main className="max-w-7xl mx-auto px-4 py-6">
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="grid w-full grid-cols-4 mb-6">
-            <TabsTrigger value="start"><PlayCircle className="h-4 w-4 mr-2" />开始训练</TabsTrigger>
-            <TabsTrigger value="weak"><AlertCircle className="h-4 w-4 mr-2" />我的弱项</TabsTrigger>
-            <TabsTrigger value="history"><History className="h-4 w-4 mr-2" />训练记录</TabsTrigger>
-            <TabsTrigger value="profile"><BarChart3 className="h-4 w-4 mr-2" />能力档案</TabsTrigger>
-          </TabsList>
+          {/* 顶部操作栏 */}
+          <div className="flex items-center justify-between mb-4">
+            <TabsList className="grid grid-cols-4">
+              <TabsTrigger value="start"><PlayCircle className="h-4 w-4 mr-2" />开始训练</TabsTrigger>
+              <TabsTrigger value="weak"><AlertCircle className="h-4 w-4 mr-2" />我的弱项</TabsTrigger>
+              <TabsTrigger value="history"><History className="h-4 w-4 mr-2" />训练记录</TabsTrigger>
+              <TabsTrigger value="profile"><BarChart3 className="h-4 w-4 mr-2" />能力档案</TabsTrigger>
+            </TabsList>
+            
+            {/* 导出/导入按钮 */}
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => handleExport()}>
+                <Download className="h-4 w-4 mr-2" />
+                导出数据
+              </Button>
+              <label className="cursor-pointer">
+                <Button variant="outline" size="sm" asChild>
+                  <span>
+                    <Upload className="h-4 w-4 mr-2" />
+                    导入数据
+                  </span>
+                </Button>
+                <input
+                  type="file"
+                  accept=".json"
+                  className="hidden"
+                  onChange={handleImport}
+                  disabled={importing}
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* 草稿恢复对话框 */}
+          {showDraftRecovery && currentDraft && (
+            <Card className="mb-4 border-blue-200 bg-blue-50/50">
+              <CardContent className="pt-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="h-10 w-10 rounded-full bg-blue-100 flex items-center justify-center">
+                      <Save className="h-5 w-5 text-blue-600" />
+                    </div>
+                    <div>
+                      <p className="font-medium">发现未完成的训练</p>
+                      <p className="text-sm text-gray-600">
+                        {TRAINING_TYPES.find(t => t.id === currentDraft.trainingType)?.name} · 
+                        已完成 {Object.keys(currentDraft.stepAnswers).length} 步 · 
+                        保存于 {new Date(currentDraft.savedAt).toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button variant="outline" onClick={discardDraft}>
+                      <Trash2 className="h-4 w-4 mr-2" />
+                      放弃
+                    </Button>
+                    <Button onClick={recoverDraft}>
+                      <RotateCcw className="h-4 w-4 mr-2" />
+                      继续训练
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* 自动保存状态提示 */}
+          {trainingPhase === 'answer' && lastSaveTime && (
+            <div className="fixed bottom-4 right-4 bg-white shadow-lg rounded-lg px-4 py-2 flex items-center gap-2 text-sm text-gray-600 z-50">
+              {isSaving ? (
+                <>
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                  正在保存...
+                </>
+              ) : (
+                <>
+                  <CheckCircle className="h-4 w-4 text-green-500" />
+                  已自动保存 · {new Date(lastSaveTime).toLocaleTimeString()}
+                </>
+              )}
+            </div>
+          )}
 
           {/* 开始训练 */}
           <TabsContent value="start">
