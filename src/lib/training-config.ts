@@ -1,5 +1,5 @@
 // 类型定义
-export type TrainingTypeId = 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+export type TrainingTypeId = 'requirement_analysis' | 'test_point' | 'test_case' | 'review' | 'bug_diagnosis';
 
 export interface ScoringCriterion {
   readonly dimension: string;
@@ -48,6 +48,13 @@ export const TRAINING_TYPES = [
     icon: 'MessageSquare',
     color: 'text-orange-500',
   },
+  {
+    id: 'bug_diagnosis',
+    name: '缺陷诊断训练',
+    description: '分析问题现象、定位原因、设计排查思路',
+    icon: 'Bug',
+    color: 'text-red-500',
+  },
 ] as const;
 
 // 评分标准配置
@@ -77,6 +84,11 @@ export const SCORING_CRITERIA = {
     { dimension: 'coverage', name: '覆盖度', maxScore: 25, weight: 0.25, description: '是否全面回答评审问题' },
     { dimension: 'communication', name: '沟通表达', maxScore: 25, weight: 0.25, description: '表达是否清晰有条理' },
     { dimension: 'professionalism', name: '专业度', maxScore: 20, weight: 0.20, description: '是否体现专业素养' },
+  ],
+  bug_diagnosis: [
+    { dimension: 'cause_coverage', name: '原因覆盖', maxScore: 40, weight: 0.40, description: '是否识别到关键原因，覆盖多种可能性' },
+    { dimension: 'investigate_logic', name: '排查思路', maxScore: 35, weight: 0.35, description: '排查方法是否合理，顺序是否高效' },
+    { dimension: 'completeness', name: '完整性', maxScore: 25, weight: 0.25, description: '是否考虑工具选择、信息获取等方面' },
   ],
 } as const;
 
@@ -202,6 +214,38 @@ export const STEP_GUIDES = {
       hint: '可以补充遗漏的测试点或风险提示',
     },
   ],
+  bug_diagnosis: [
+    {
+      step: 1,
+      title: '分析问题现象',
+      description: '请仔细阅读问题描述，总结关键信息',
+      placeholder: '问题类型：\n发生环境：\n复现条件：\n影响范围：',
+      hint: '从问题描述中提取关键信息：什么问题？在哪里？什么情况下？',
+    },
+    {
+      step: 2,
+      title: '列举可能原因',
+      description: '请列举可能导致这个问题的原因（至少3个）',
+      placeholder: '1. ...\n2. ...\n3. ...\n4. ...',
+      hint: '从多个角度分析：前端、后端、数据、环境、网络等',
+      tip: '思考问题发生的层次：是代码bug、配置问题、还是环境问题？',
+    },
+    {
+      step: 3,
+      title: '设计排查思路',
+      description: '请描述你的排查步骤和顺序',
+      placeholder: '第一步：...\n第二步：...\n第三步：...',
+      hint: '排查要有逻辑顺序：先简单后复杂，先常见后罕见',
+      tip: '高效的排查顺序可以快速定位问题，避免浪费时间',
+    },
+    {
+      step: 4,
+      title: '需要的工具和信息',
+      description: '你需要什么工具或信息来辅助定位？',
+      placeholder: '工具：\n信息：\n日志：',
+      hint: '考虑：日志工具、网络抓包、数据库查询、监控平台等',
+    },
+  ],
 } as const;
 
 // 能力维度名称映射
@@ -211,6 +255,7 @@ export const DIMENSION_NAMES = {
   testCaseWriting: '用例编写',
   nonFunctional: '非功能测试',
   riskIdentification: '风险识别',
+  bugDiagnosis: '缺陷诊断',
 } as const;
 
 // 弱项阈值
@@ -222,6 +267,7 @@ export const TIME_SUGGESTIONS = {
   test_point: { min: 15, max: 30, default: 20 },
   test_case: { min: 10, max: 20, default: 15 },
   review: { min: 5, max: 15, default: 10 },
+  bug_diagnosis: { min: 10, max: 25, default: 15 },
 } as const;
 
 // 思路提示（卡住时显示）
@@ -250,6 +296,13 @@ export const THINKING_TIPS = {
     '展示专业性：引用具体数据、场景、风险',
     '承认不足：不确定的地方诚实说明，给出后续计划',
     '主动补充：可以补充评审者未问到的风险点',
+  ],
+  bug_diagnosis: [
+    '现象分析：问题是什么？在哪里发生？什么情况下发生？',
+    '环境排查：是否与环境有关？浏览器？操作系统？网络？',
+    '日志分析：控制台有没有报错？网络请求是否正常？',
+    '代码定位：最近有没有相关代码变更？',
+    '复现验证：能否稳定复现？有什么规律？',
   ],
 } as const;
 

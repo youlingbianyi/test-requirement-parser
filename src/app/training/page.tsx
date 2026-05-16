@@ -7,7 +7,7 @@ import {
   BookOpen, FileText, Target, Trophy, Upload, History, ChevronRight, CheckCircle,
   PlayCircle, Clock, Trash2, Award, BarChart3, AlertCircle, ChevronDown, ChevronUp,
   Lightbulb, RefreshCw, Star, X, Zap, Timer, Pause, Play, TrendingUp, Heart, GitCompare,
-  Sparkles, Download, Save, RotateCcw, FileDown, FileUp
+  Sparkles, Download, Save, RotateCcw, FileDown, FileUp, Bug, Filter, Search, Tag, Edit
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -30,12 +30,15 @@ import {
   deleteTrainingRecord, updateProfileFromTraining, getTrainingStats,
   getAllWeakPoints, saveWeakPoint, TrainingDraft, getLatestDraft, 
   saveTrainingDraft, deleteDraft, exportAllData, importData, 
-  generateExportFileName, ExportData
+  generateExportFileName, ExportData, BugCase, BugType, DifficultyLevel,
+  saveBugCase, getAllBugCases, deleteBugCase, importBugCases, exportBugCases,
+  generateCaseExportFileName, updateBugCaseStats
 } from '@/lib/db';
 import {
   TRAINING_STEPS, SCORING_CRITERIA, TrainingTypeId, getStepsForType, getCriteriaForType, ScoringCriterion,
   TIME_SUGGESTIONS, THINKING_TIPS, getTimeSuggestion, getThinkingTips
 } from '@/lib/training-config';
+import { BUILTIN_BUG_CASES, BUG_TYPE_CONFIG, DIFFICULTY_CONFIG, getBugCaseStats } from '@/lib/bug-cases';
 
 // 训练类型配置
 const TRAINING_TYPES: Array<{
@@ -49,6 +52,7 @@ const TRAINING_TYPES: Array<{
   { id: 'test_point', name: '测试点编写训练', description: '覆盖功能、边界、异常、非功能测试点', icon: Target, color: 'text-green-500' },
   { id: 'test_case', name: '用例编写训练', description: '编写规范的测试用例', icon: BookOpen, color: 'text-purple-500' },
   { id: 'review', name: '评审应对训练', description: '模拟评审会议，练习回答问题', icon: Trophy, color: 'text-orange-500' },
+  { id: 'bug_diagnosis', name: '缺陷诊断训练', description: '分析问题、定位原因、设计排查思路', icon: Bug, color: 'text-red-500' },
 ];
 
 export default function TrainingPage() {
@@ -106,6 +110,22 @@ export default function TrainingPage() {
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [importing, setImporting] = useState(false);
 
+  // 缺陷诊断训练状态
+  const [bugCases, setBugCases] = useState<BugCase[]>([]);
+  const [selectedBugCase, setSelectedBugCase] = useState<BugCase | null>(null);
+  const [bugDiagnosisAnswers, setBugDiagnosisAnswers] = useState({
+    possibleCauses: '',
+    investigateSteps: '',
+    neededInfo: '',
+  });
+  const [bugDiagnosisEvaluation, setBugDiagnosisEvaluation] = useState('');
+  const [isBugDiagnosisEvaluating, setIsBugDiagnosisEvaluating] = useState(false);
+  const [bugCaseFilter, setBugCaseFilter] = useState<{
+    type: BugType | 'all';
+    difficulty: DifficultyLevel | 'all';
+  }>({ type: 'all', difficulty: 'all' });
+  const [showBugCaseImport, setShowBugCaseImport] = useState(false);
+
   // 加载数据
   useEffect(() => {
     loadData();
@@ -113,18 +133,30 @@ export default function TrainingPage() {
 
   const loadData = async () => {
     try {
-      const [reports, trainings, profile, stats, weak] = await Promise.all([
+      const [reports, trainings, profile, stats, weak, cases] = await Promise.all([
         getAllReports(),
         getAllTrainingRecords(),
         getUserProfile(),
         getTrainingStats(),
         getAllWeakPoints(),
+        getAllBugCases(),
       ]);
       setHistoryReports(reports);
       setTrainingRecords(trainings);
       setUserProfile(profile);
       setTrainingStats(stats);
       setWeakPoints(weak);
+      
+      // 如果没有案例，初始化内置案例
+      if (cases.length === 0) {
+        for (const caseData of BUILTIN_BUG_CASES) {
+          await saveBugCase(caseData);
+        }
+        const newCases = await getAllBugCases();
+        setBugCases(newCases);
+      } else {
+        setBugCases(cases);
+      }
       
       // 检查是否有未完成的草稿
       await checkDraft();
@@ -398,6 +430,182 @@ export default function TrainingPage() {
       setImporting(false);
       // 清空文件选择
       event.target.value = '';
+    }
+  };
+
+  // ==================== 缺陷诊断训练相关函数 ====================
+
+  // 筛选案例
+  const getFilteredBugCases = useCallback(() => {
+    return bugCases.filter(c => {
+      if (bugCaseFilter.type !== 'all' && c.bugType !== bugCaseFilter.type) return false;
+      if (bugCaseFilter.difficulty !== 'all' && c.difficulty !== bugCaseFilter.difficulty) return false;
+      return true;
+    });
+  }, [bugCases, bugCaseFilter]);
+
+  // 选择案例
+  const handleSelectBugCase = (bugCase: BugCase) => {
+    setSelectedBugCase(bugCase);
+    setBugDiagnosisAnswers({
+      possibleCauses: '',
+      investigateSteps: '',
+      neededInfo: '',
+    });
+    setBugDiagnosisEvaluation('');
+  };
+
+  // 开始缺陷诊断训练
+  const startBugDiagnosisTraining = (bugCase: BugCase) => {
+    setSelectedBugCase(bugCase);
+    setBugDiagnosisAnswers({
+      possibleCauses: '',
+      investigateSteps: '',
+      neededInfo: '',
+    });
+    setBugDiagnosisEvaluation('');
+    // 可以切换到分析标签页
+  };
+
+  // 缺陷诊断评估
+  const handleBugDiagnosisEvaluate = async () => {
+    if (!selectedBugCase) return;
+
+    setIsBugDiagnosisEvaluating(true);
+    setBugDiagnosisEvaluation('');
+
+    try {
+      const response = await fetch('/api/training/bug-diagnosis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bugCase: selectedBugCase,
+          userAnswers: bugDiagnosisAnswers,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error('评估失败');
+      }
+
+      const reader = response.body?.getReader();
+      if (!reader) {
+        throw new Error('无法读取响应');
+      }
+
+      const decoder = new TextDecoder();
+      let fullEvaluation = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value);
+        const lines = chunk.split('\n');
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            try {
+              const data = JSON.parse(line.slice(6));
+              if (data.text) {
+                fullEvaluation += data.text;
+                setBugDiagnosisEvaluation(fullEvaluation);
+              }
+              if (data.error) {
+                throw new Error(data.error);
+              }
+            } catch (e) {
+              // 忽略解析错误
+            }
+          }
+        }
+      }
+
+      // 提取总分并更新案例统计
+      const scoreMatch = fullEvaluation.match(/总体评分[：:]\s*(\d+)/);
+      if (scoreMatch) {
+        const score = parseInt(scoreMatch[1]);
+        await updateBugCaseStats(selectedBugCase.id, score);
+        
+        // 重新加载案例列表
+        const updatedCases = await getAllBugCases();
+        setBugCases(updatedCases);
+
+        // 保存训练记录
+        await saveTrainingRecord({
+          sourceType: 'system',
+          sourceReportId: selectedBugCase.id,
+          trainingType: 'bug_diagnosis',
+          trainingTypeName: '缺陷诊断训练',
+          documentNames: [],
+          imageNames: [],
+          referenceContent: JSON.stringify(selectedBugCase.reference),
+          userAnswer: JSON.stringify(bugDiagnosisAnswers),
+          aiEvaluation: fullEvaluation,
+          totalScore: score,
+          scores: [
+            { dimension: 'cause_coverage', dimensionName: '原因覆盖', score: 0, maxScore: selectedBugCase.scoringCriteria?.causeCoverage || 40, weight: 0.4 },
+            { dimension: 'investigate_logic', dimensionName: '排查思路', score: 0, maxScore: selectedBugCase.scoringCriteria?.investigateLogic || 35, weight: 0.35 },
+            { dimension: 'completeness', dimensionName: '完整性', score: 0, maxScore: selectedBugCase.scoringCriteria?.completeness || 25, weight: 0.25 },
+          ],
+        });
+
+        // 更新训练统计
+        const stats = await getTrainingStats();
+        setTrainingStats(stats);
+      }
+
+    } catch (error) {
+      console.error('评估失败:', error);
+      alert('评估失败，请重试');
+    } finally {
+      setIsBugDiagnosisEvaluating(false);
+    }
+  };
+
+  // 导出案例
+  const handleExportBugCases = async () => {
+    try {
+      const data = await exportBugCases();
+      const fileName = generateCaseExportFileName(bugCases);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('导出案例失败:', error);
+      alert('导出失败，请重试');
+    }
+  };
+
+  // 导入案例
+  const handleImportBugCases = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      
+      const result = await importBugCases(data);
+      
+      alert(`导入成功！共导入 ${result.imported} 个案例`);
+      
+      // 重新加载案例列表
+      const updatedCases = await getAllBugCases();
+      setBugCases(updatedCases);
+    } catch (error) {
+      console.error('导入案例失败:', error);
+      alert('导入失败，请检查文件格式是否正确');
+    } finally {
+      event.target.value = '';
+      setShowBugCaseImport(false);
     }
   };
   
@@ -681,8 +889,9 @@ export default function TrainingPage() {
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           {/* 顶部操作栏 */}
           <div className="flex items-center justify-between mb-4">
-            <TabsList className="grid grid-cols-4">
+            <TabsList className="grid grid-cols-5">
               <TabsTrigger value="start"><PlayCircle className="h-4 w-4 mr-2" />开始训练</TabsTrigger>
+              <TabsTrigger value="bug-diagnosis"><Bug className="h-4 w-4 mr-2" />缺陷诊断</TabsTrigger>
               <TabsTrigger value="weak"><AlertCircle className="h-4 w-4 mr-2" />我的弱项</TabsTrigger>
               <TabsTrigger value="history"><History className="h-4 w-4 mr-2" />训练记录</TabsTrigger>
               <TabsTrigger value="profile"><BarChart3 className="h-4 w-4 mr-2" />能力档案</TabsTrigger>
@@ -1125,6 +1334,316 @@ export default function TrainingPage() {
                   </Card>
                 )}
               </div>
+            </div>
+          </TabsContent>
+
+          {/* 缺陷诊断训练 */}
+          <TabsContent value="bug-diagnosis">
+            <div className="space-y-6">
+              {/* 案例筛选 */}
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <Bug className="h-5 w-5 text-red-500" />
+                    缺陷诊断训练
+                  </CardTitle>
+                  <CardDescription>
+                    通过真实案例训练问题定位和排查能力，积累测试经验
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {/* 筛选条件 */}
+                  <div className="flex flex-wrap items-center gap-4 mb-6">
+                    <div className="flex items-center gap-2">
+                      <Filter className="h-4 w-4 text-gray-500" />
+                      <span className="text-sm text-gray-600">筛选：</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm">类型：</span>
+                      <select
+                        className="border rounded px-2 py-1 text-sm"
+                        value={bugCaseFilter.type}
+                        onChange={(e) => setBugCaseFilter(prev => ({ ...prev, type: e.target.value as BugType | 'all' }))}
+                      >
+                        <option value="all">全部</option>
+                        {Object.entries(BUG_TYPE_CONFIG).map(([key, config]) => (
+                          <option key={key} value={key}>{config.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm">难度：</span>
+                      <select
+                        className="border rounded px-2 py-1 text-sm"
+                        value={bugCaseFilter.difficulty}
+                        onChange={(e) => setBugCaseFilter(prev => ({ ...prev, difficulty: e.target.value as DifficultyLevel | 'all' }))}
+                      >
+                        <option value="all">全部</option>
+                        {Object.entries(DIFFICULTY_CONFIG).map(([key, config]) => (
+                          <option key={key} value={key}>{config.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="ml-auto flex gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowBugCaseImport(true)}
+                      >
+                        <FileUp className="h-4 w-4 mr-2" />
+                        导入案例
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={handleExportBugCases}
+                      >
+                        <FileDown className="h-4 w-4 mr-2" />
+                        导出案例
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* 案例列表 */}
+                  <div className="grid gap-4">
+                    {getFilteredBugCases().map((bugCase) => (
+                      <Card 
+                        key={bugCase.id} 
+                        className={`cursor-pointer transition-all hover:shadow-md ${
+                          selectedBugCase?.id === bugCase.id ? 'ring-2 ring-red-500' : ''
+                        }`}
+                        onClick={() => handleSelectBugCase(bugCase)}
+                      >
+                        <CardContent className="pt-4">
+                          <div className="flex items-start justify-between">
+                            <div className="flex-1">
+                              <div className="flex items-center gap-2 mb-2">
+                                <h3 className="font-medium">{bugCase.title}</h3>
+                                <Badge variant="outline" className={BUG_TYPE_CONFIG[bugCase.bugType].color}>
+                                  {BUG_TYPE_CONFIG[bugCase.bugType].name}
+                                </Badge>
+                                <Badge variant="secondary">
+                                  {'⭐'.repeat(DIFFICULTY_CONFIG[bugCase.difficulty].stars)}
+                                </Badge>
+                              </div>
+                              <p className="text-sm text-gray-600 line-clamp-2 mb-2">
+                                {bugCase.symptom.description}
+                              </p>
+                              <div className="flex items-center gap-4 text-xs text-gray-500">
+                                <span className="flex items-center gap-1">
+                                  <Tag className="h-3 w-3" />
+                                  {bugCase.tags?.join(', ')}
+                                </span>
+                                {bugCase.practiceCount > 0 && (
+                                  <span className="flex items-center gap-1">
+                                    <History className="h-3 w-3" />
+                                    练习{bugCase.practiceCount}次
+                                    {bugCase.avgScore && ` · 平均${bugCase.avgScore}分`}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 ml-4">
+                              <Button
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectBugCase(bugCase);
+                                  startBugDiagnosisTraining(bugCase);
+                                }}
+                              >
+                                <PlayCircle className="h-4 w-4 mr-1" />
+                                开始训练
+                              </Button>
+                            </div>
+                          </div>
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </div>
+
+                  {getFilteredBugCases().length === 0 && (
+                    <div className="text-center py-12 text-gray-500">
+                      <Search className="h-12 w-12 mx-auto mb-4 text-gray-300" />
+                      <p>没有找到符合条件的案例</p>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* 缺陷诊断训练界面 */}
+              {selectedBugCase && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                      <Bug className="h-5 w-5 text-red-500" />
+                      {selectedBugCase.title}
+                    </CardTitle>
+                    <CardDescription>
+                      请根据问题现象分析可能原因并设计排查思路
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <Tabs defaultValue="symptom">
+                      <TabsList className="mb-4">
+                        <TabsTrigger value="symptom"><AlertCircle className="h-4 w-4 mr-2" />问题现象</TabsTrigger>
+                        <TabsTrigger value="answer"><Edit className="h-4 w-4 mr-2" />我的分析</TabsTrigger>
+                        <TabsTrigger value="evaluation"><Target className="h-4 w-4 mr-2" />评估结果</TabsTrigger>
+                      </TabsList>
+
+                      {/* 问题现象 */}
+                      <TabsContent value="symptom">
+                        <div className="space-y-4">
+                          <div className="bg-gray-50 rounded-lg p-4">
+                            <h4 className="font-medium mb-2 flex items-center gap-2">
+                              <AlertCircle className="h-4 w-4 text-red-500" />
+                              问题描述
+                            </h4>
+                            <p className="text-gray-700">{selectedBugCase.symptom.description}</p>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-4">
+                            <div className="bg-blue-50 rounded-lg p-4">
+                              <h4 className="font-medium mb-2 text-blue-700">环境信息</h4>
+                              <p className="text-sm text-gray-600">{selectedBugCase.symptom.environment || '未提供'}</p>
+                            </div>
+                            <div className="bg-orange-50 rounded-lg p-4">
+                              <h4 className="font-medium mb-2 text-orange-700">错误信息</h4>
+                              <p className="text-sm text-gray-600 font-mono">{selectedBugCase.symptom.errorInfo || '未提供'}</p>
+                            </div>
+                          </div>
+
+                          <div className="bg-gray-50 rounded-lg p-4">
+                            <h4 className="font-medium mb-2">复现步骤</h4>
+                            <ol className="list-decimal list-inside space-y-1 text-sm text-gray-600">
+                              {selectedBugCase.symptom.reproduceSteps.map((step, i) => (
+                                <li key={i}>{step}</li>
+                              ))}
+                            </ol>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-4">
+                            <div className="bg-green-50 rounded-lg p-4">
+                              <h4 className="font-medium mb-2 text-green-700">预期结果</h4>
+                              <p className="text-sm text-gray-600">{selectedBugCase.symptom.expectedResult}</p>
+                            </div>
+                            <div className="bg-red-50 rounded-lg p-4">
+                              <h4 className="font-medium mb-2 text-red-700">实际结果</h4>
+                              <p className="text-sm text-gray-600">{selectedBugCase.symptom.actualResult}</p>
+                            </div>
+                          </div>
+                        </div>
+                      </TabsContent>
+
+                      {/* 我的分析 */}
+                      <TabsContent value="answer">
+                        <div className="space-y-6">
+                          <div>
+                            <label className="block text-sm font-medium mb-2">
+                              1. {selectedBugCase.questions.possibleCauses}
+                            </label>
+                            <Textarea
+                              placeholder="请列举可能导致这个问题的原因（至少3个）..."
+                              value={bugDiagnosisAnswers.possibleCauses}
+                              onChange={(e) => setBugDiagnosisAnswers(prev => ({ ...prev, possibleCauses: e.target.value }))}
+                              rows={5}
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-sm font-medium mb-2">
+                              2. {selectedBugCase.questions.investigateSteps}
+                            </label>
+                            <Textarea
+                              placeholder="请描述你的排查步骤和顺序..."
+                              value={bugDiagnosisAnswers.investigateSteps}
+                              onChange={(e) => setBugDiagnosisAnswers(prev => ({ ...prev, investigateSteps: e.target.value }))}
+                              rows={5}
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-sm font-medium mb-2">
+                              3. {selectedBugCase.questions.neededInfo}
+                            </label>
+                            <Textarea
+                              placeholder="你需要什么工具或信息来辅助定位？..."
+                              value={bugDiagnosisAnswers.neededInfo}
+                              onChange={(e) => setBugDiagnosisAnswers(prev => ({ ...prev, neededInfo: e.target.value }))}
+                              rows={3}
+                            />
+                          </div>
+
+                          <div className="flex justify-end gap-4">
+                            <Button
+                              variant="outline"
+                              onClick={() => {
+                                setBugDiagnosisAnswers({
+                                  possibleCauses: '',
+                                  investigateSteps: '',
+                                  neededInfo: '',
+                                });
+                              }}
+                            >
+                              <RotateCcw className="h-4 w-4 mr-2" />
+                              重置
+                            </Button>
+                            <Button
+                              onClick={handleBugDiagnosisEvaluate}
+                              disabled={isBugDiagnosisEvaluating || !bugDiagnosisAnswers.possibleCauses || !bugDiagnosisAnswers.investigateSteps}
+                            >
+                              {isBugDiagnosisEvaluating ? (
+                                <>
+                                  <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
+                                  评估中...
+                                </>
+                              ) : (
+                                <>
+                                  <Target className="h-4 w-4 mr-2" />
+                                  提交评估
+                                </>
+                              )}
+                            </Button>
+                          </div>
+
+                          {/* 思路提示 */}
+                          <Accordion type="single" collapsible>
+                            <AccordionItem value="tips">
+                              <AccordionTrigger className="text-sm text-gray-600">
+                                <Lightbulb className="h-4 w-4 mr-2 text-yellow-500" />
+                                查看思路提示
+                              </AccordionTrigger>
+                              <AccordionContent>
+                                <ul className="list-disc list-inside space-y-1 text-sm text-gray-600">
+                                  {THINKING_TIPS.bug_diagnosis.map((tip, i) => (
+                                    <li key={i}>{tip}</li>
+                                  ))}
+                                </ul>
+                              </AccordionContent>
+                            </AccordionItem>
+                          </Accordion>
+                        </div>
+                      </TabsContent>
+
+                      {/* 评估结果 */}
+                      <TabsContent value="evaluation">
+                        {bugDiagnosisEvaluation ? (
+                          <ScrollArea className="h-[600px]">
+                            <div className="prose prose-sm max-w-none p-4">
+                              <ReactMarkdown>{bugDiagnosisEvaluation}</ReactMarkdown>
+                            </div>
+                          </ScrollArea>
+                        ) : (
+                          <div className="text-center py-12 text-gray-500">
+                            <Target className="h-12 w-12 mx-auto mb-4 text-gray-300" />
+                            <p>请先提交你的分析，等待AI评估</p>
+                          </div>
+                        )}
+                      </TabsContent>
+                    </Tabs>
+                  </CardContent>
+                </Card>
+              )}
             </div>
           </TabsContent>
 

@@ -3,13 +3,14 @@
  */
 
 const DB_NAME = 'TestCaseAnalyzerDB';
-const DB_VERSION = 5; // 升级版本以支持草稿存储
+const DB_VERSION = 6; // 升级版本以支持缺陷诊断案例
 const STORE_NAME = 'reports';
 const TRAINING_STORE_NAME = 'trainingRecords';
 const PROFILE_STORE_NAME = 'userProfile';
 const WEAKNESS_STORE_NAME = 'weaknessRecords'; // 错题/弱项记录
 const FAVORITE_STORE_NAME = 'favoriteRecords'; // 收藏记录
 const DRAFT_STORE_NAME = 'trainingDrafts'; // 训练草稿
+const BUG_CASE_STORE_NAME = 'bugCases'; // 缺陷诊断案例
 
 export interface ReportRecord {
   id: string;
@@ -34,7 +35,7 @@ export interface TrainingRecord {
   sourceType: 'history' | 'upload' | 'system'; // 来源类型
   sourceReportId?: string; // 来自历史报告的ID
   projectName?: string;
-  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review' | 'bug_diagnosis';
   trainingTypeName: string;
   documentNames: string[];
   imageNames: string[];
@@ -77,7 +78,7 @@ export interface UserProfile {
 export interface WeaknessRecord {
   id: string;
   trainingRecordId: string; // 关联的训练记录ID
-  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review' | 'bug_diagnosis';
   dimension: string; // 弱项维度
   dimensionName: string;
   weaknessPoint: string; // 具体弱项描述
@@ -112,7 +113,7 @@ export interface FavoriteRecord {
 // 训练草稿（用于自动保存和恢复）
 export interface TrainingDraft {
   id: string;
-  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review';
+  trainingType: 'requirement_analysis' | 'test_point' | 'test_case' | 'review' | 'bug_diagnosis';
   sourceType: 'history' | 'upload';
   sourceReportId?: string; // 来自历史报告的ID
   projectName?: string;
@@ -142,6 +143,105 @@ export interface ExportData {
   weakPoints: WeaknessRecord[];
   favorites: FavoriteRecord[];
   historyReports: ReportRecord[];
+  bugCases?: BugCase[]; // 缺陷诊断案例
+}
+
+// ==================== 缺陷诊断案例 ====================
+
+// 问题类型
+export type BugType = 
+  | 'function_error'      // 功能异常
+  | 'data_issue'          // 数据问题
+  | 'performance'         // 性能问题
+  | 'compatibility'       // 兼容问题
+  | 'security'            // 安全问题
+  | 'environment';        // 环境问题
+
+// 难度等级
+export type DifficultyLevel = 'junior' | 'intermediate' | 'senior';
+
+// 缺陷诊断案例
+export interface BugCase {
+  id: string;
+  title: string;                    // 案例标题
+  bugType: BugType;                 // 问题类型
+  difficulty: DifficultyLevel;      // 难度等级
+  tags: string[];                   // 标签（如：登录、支付、并发）
+  
+  // 问题现象
+  symptom: {
+    description: string;            // 问题描述
+    environment?: string;           // 环境信息
+    reproduceSteps: string[];       // 复现步骤
+    expectedResult: string;         // 预期结果
+    actualResult: string;           // 实际结果
+    errorInfo?: string;             // 错误信息/截图描述
+  };
+  
+  // 用户需要回答的问题
+  questions: {
+    possibleCauses: string;         // 可能的原因
+    investigateSteps: string;       // 排查思路
+    neededInfo: string;             // 需要的工具/信息
+  };
+  
+  // 参考答案
+  reference: {
+    causes: string[];               // 真实原因列表
+    investigateProcess: string;     // 真实排查过程
+    solution: string;               // 解决方案
+    keyPoints: string[];            // 关键学习点
+  };
+  
+  // 评分标准
+  scoringCriteria: {
+    causeCoverage: number;          // 原因覆盖率分数
+    investigateLogic: number;       // 排查逻辑分数
+    completeness: number;           // 完整性分数
+  };
+  
+  // 元数据
+  source: 'builtin' | 'imported' | 'custom';  // 来源
+  projectName?: string;             // 来源项目名
+  createdAt: number;
+  updatedAt: number;
+  practiceCount: number;            // 练习次数
+  avgScore?: number;                // 平均得分
+}
+
+// 缺陷诊断训练记录
+export interface BugDiagnosisRecord {
+  id: string;
+  caseId: string;                   // 关联的案例ID
+  caseTitle: string;
+  bugType: BugType;
+  difficulty: DifficultyLevel;
+  
+  // 用户作答
+  userAnswers: {
+    possibleCauses: string;
+    investigateSteps: string;
+    neededInfo: string;
+  };
+  
+  // 评估结果
+  evaluation: {
+    causeCoverage: number;          // 原因覆盖率得分
+    investigateLogic: number;       // 排查逻辑得分
+    completeness: number;           // 完整性得分
+    totalScore: number;             // 总分
+    feedback: string;               // AI反馈
+  };
+  
+  createdAt: number;
+}
+
+// 案例导入格式
+export interface BugCaseImport {
+  version: number;
+  exportedAt: number;
+  source: string;                   // 来源标识
+  cases: BugCase[];
 }
 
 // 分步训练配置
@@ -458,6 +558,15 @@ export function initDB(): Promise<IDBDatabase> {
         const draftStore = db.createObjectStore(DRAFT_STORE_NAME, { keyPath: 'id' });
         draftStore.createIndex('trainingType', 'trainingType', { unique: false });
         draftStore.createIndex('savedAt', 'savedAt', { unique: false });
+      }
+      
+      // 缺陷诊断案例存储
+      if (!db.objectStoreNames.contains(BUG_CASE_STORE_NAME)) {
+        const caseStore = db.createObjectStore(BUG_CASE_STORE_NAME, { keyPath: 'id' });
+        caseStore.createIndex('bugType', 'bugType', { unique: false });
+        caseStore.createIndex('difficulty', 'difficulty', { unique: false });
+        caseStore.createIndex('source', 'source', { unique: false });
+        caseStore.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
   });
@@ -1543,4 +1652,192 @@ async function saveUserProfile(profile: UserProfile): Promise<void> {
     request.onsuccess = () => resolve();
     request.onerror = () => reject(new Error('保存用户档案失败'));
   });
+}
+
+// ==================== 缺陷诊断案例管理 ====================
+
+/**
+ * 保存缺陷诊断案例
+ */
+export async function saveBugCase(caseData: Omit<BugCase, 'id' | 'createdAt' | 'updatedAt' | 'practiceCount'>): Promise<string> {
+  const db = await initDB();
+  const id = `bugcase_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  
+  const record: BugCase = {
+    ...caseData,
+    id,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    practiceCount: 0,
+  };
+
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const request = store.add(record);
+
+    request.onsuccess = () => resolve(id);
+    request.onerror = () => reject(new Error('保存案例失败'));
+  });
+}
+
+/**
+ * 获取所有缺陷诊断案例
+ */
+export async function getAllBugCases(): Promise<BugCase[]> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readonly');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const request = store.getAll();
+
+    request.onsuccess = () => {
+      const cases = request.result as BugCase[];
+      resolve(cases.sort((a, b) => b.createdAt - a.createdAt));
+    };
+    request.onerror = () => reject(new Error('获取案例失败'));
+  });
+}
+
+/**
+ * 根据ID获取案例
+ */
+export async function getBugCaseById(id: string): Promise<BugCase | null> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readonly');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const request = store.get(id);
+
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(new Error('获取案例失败'));
+  });
+}
+
+/**
+ * 更新案例练习次数和平均分
+ */
+export async function updateBugCaseStats(id: string, score: number): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const getRequest = store.get(id);
+
+    getRequest.onsuccess = () => {
+      const record = getRequest.result as BugCase;
+      if (!record) {
+        reject(new Error('案例不存在'));
+        return;
+      }
+
+      const newCount = record.practiceCount + 1;
+      const newAvg = record.avgScore 
+        ? Math.round((record.avgScore * record.practiceCount + score) / newCount)
+        : score;
+
+      const updated = {
+        ...record,
+        practiceCount: newCount,
+        avgScore: newAvg,
+        updatedAt: Date.now(),
+      };
+
+      const putRequest = store.put(updated);
+      putRequest.onsuccess = () => resolve();
+      putRequest.onerror = () => reject(new Error('更新案例失败'));
+    };
+    getRequest.onerror = () => reject(new Error('获取案例失败'));
+  });
+}
+
+/**
+ * 删除案例
+ */
+export async function deleteBugCase(id: string): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const request = store.delete(id);
+
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error('删除案例失败'));
+  });
+}
+
+/**
+ * 批量导入案例
+ */
+export async function importBugCases(importData: BugCaseImport): Promise<{ success: boolean; imported: number }> {
+  const db = await initDB();
+  
+  // 验证数据格式
+  if (!importData.version || !importData.cases || !Array.isArray(importData.cases)) {
+    throw new Error('无效的案例文件格式');
+  }
+
+  let imported = 0;
+  for (const caseItem of importData.cases) {
+    try {
+      const id = `bugcase_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      
+      const record: BugCase = {
+        ...caseItem,
+        id,
+        source: 'imported',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        practiceCount: 0,
+      };
+
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readwrite');
+        const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+        const request = store.add(record);
+
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(new Error('导入案例失败'));
+      });
+      
+      imported++;
+    } catch (e) {
+      console.warn('导入案例失败:', caseItem.title, e);
+    }
+  }
+
+  return { success: true, imported };
+}
+
+/**
+ * 导出案例
+ */
+export async function exportBugCases(caseIds?: string[]): Promise<BugCaseImport> {
+  const allCases = await getAllBugCases();
+  const casesToExport = caseIds ? allCases.filter(c => caseIds.includes(c.id)) : allCases;
+
+  return {
+    version: 1,
+    exportedAt: Date.now(),
+    source: '测试需求解析引擎',
+    cases: casesToExport.map(({ ...rest }) => ({
+      ...rest,
+      source: 'imported' as const,
+    })),
+  };
+}
+
+/**
+ * 生成案例导出文件名
+ */
+export function generateCaseExportFileName(cases: BugCase[]): string {
+  const date = new Date();
+  const dateStr = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+  const timeStr = `${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}`;
+  
+  return `缺陷诊断案例_${dateStr}_${timeStr}_${cases.length}个.json`;
 }
