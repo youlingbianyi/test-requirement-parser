@@ -32,13 +32,14 @@ import {
   saveTrainingDraft, deleteDraft, exportAllData, importData, 
   generateExportFileName, ExportData, BugCase, BugType, DifficultyLevel,
   saveBugCase, getAllBugCases, deleteBugCase, importBugCases, exportBugCases,
-  generateCaseExportFileName, updateBugCaseStats
+  generateCaseExportFileName, updateBugCaseStats, updateBugCaseNotes, 
+  toggleBugCaseFavorite
 } from '@/lib/db';
 import {
   TRAINING_STEPS, SCORING_CRITERIA, TrainingTypeId, getStepsForType, getCriteriaForType, ScoringCriterion,
   TIME_SUGGESTIONS, THINKING_TIPS, getTimeSuggestion, getThinkingTips
 } from '@/lib/training-config';
-import { BUILTIN_BUG_CASES, BUG_TYPE_CONFIG, DIFFICULTY_CONFIG, getBugCaseStats } from '@/lib/bug-cases';
+import { BUILTIN_BUG_CASES, BUG_TYPE_CONFIG, DIFFICULTY_CONFIG } from '@/lib/bug-cases';
 
 // 训练类型配置
 const TRAINING_TYPES: Array<{
@@ -125,6 +126,15 @@ export default function TrainingPage() {
     difficulty: DifficultyLevel | 'all';
   }>({ type: 'all', difficulty: 'all' });
   const [showBugCaseImport, setShowBugCaseImport] = useState(false);
+  const [userNotes, setUserNotes] = useState('');
+  const [showReferenceAnswer, setShowReferenceAnswer] = useState(false);
+  const [isAdminMode, setIsAdminMode] = useState(false);
+  const [editingAnswer, setEditingAnswer] = useState({
+    possibleCauses: '',
+    investigateSteps: '',
+    rootCause: '',
+    solution: '',
+  });
 
   // 加载数据
   useEffect(() => {
@@ -453,6 +463,9 @@ export default function TrainingPage() {
       neededInfo: '',
     });
     setBugDiagnosisEvaluation('');
+    setUserNotes(bugCase.userNotes || '');
+    setShowReferenceAnswer(false);
+    setIsAdminMode(false);
   };
 
   // 开始缺陷诊断训练
@@ -607,6 +620,78 @@ export default function TrainingPage() {
       event.target.value = '';
       setShowBugCaseImport(false);
     }
+  };
+
+  // 保存用户笔记
+  const handleSaveNotes = async () => {
+    if (!selectedBugCase) return;
+    try {
+      await updateBugCaseNotes(selectedBugCase.id, userNotes);
+      const updatedCases = await getAllBugCases();
+      setBugCases(updatedCases);
+      const updated = updatedCases.find(c => c.id === selectedBugCase.id);
+      if (updated) setSelectedBugCase(updated);
+      alert('笔记已保存');
+    } catch (error) {
+      console.error('保存笔记失败:', error);
+      alert('保存失败，请重试');
+    }
+  };
+
+  // 切换收藏状态
+  const handleToggleFavorite = async () => {
+    if (!selectedBugCase) return;
+    try {
+      const newStatus = await toggleBugCaseFavorite(selectedBugCase.id);
+      const updatedCases = await getAllBugCases();
+      setBugCases(updatedCases);
+      const updated = updatedCases.find(c => c.id === selectedBugCase.id);
+      if (updated) setSelectedBugCase(updated);
+    } catch (error) {
+      console.error('切换收藏失败:', error);
+    }
+  };
+
+  // 更新参考答案（管理员功能）
+  const handleUpdateAnswer = async () => {
+    if (!selectedBugCase) return;
+    try {
+      // 更新参考答案需要保存整个案例
+      const updatedCase: BugCase = {
+        ...selectedBugCase,
+        reference: {
+          ...selectedBugCase.reference,
+          causes: editingAnswer.possibleCauses.split('\n').filter(s => s.trim()),
+          investigateProcess: editingAnswer.investigateSteps,
+          solution: editingAnswer.solution,
+          keyPoints: selectedBugCase.reference.keyPoints,
+        },
+        updatedAt: Date.now(),
+      };
+      
+      await saveBugCase(updatedCase);
+      const updatedCases = await getAllBugCases();
+      setBugCases(updatedCases);
+      const updated = updatedCases.find(c => c.id === selectedBugCase.id);
+      if (updated) setSelectedBugCase(updated);
+      setIsAdminMode(false);
+      alert('参考答案已更新');
+    } catch (error) {
+      console.error('更新参考答案失败:', error);
+      alert('更新失败，请重试');
+    }
+  };
+
+  // 开始编辑参考答案
+  const startEditAnswer = () => {
+    if (!selectedBugCase) return;
+    setEditingAnswer({
+      possibleCauses: selectedBugCase.reference.causes.join('\n'),
+      investigateSteps: selectedBugCase.reference.investigateProcess,
+      rootCause: '',
+      solution: selectedBugCase.reference.solution,
+    });
+    setIsAdminMode(true);
   };
   
   // P2: 计算成长曲线数据
@@ -1627,18 +1712,181 @@ export default function TrainingPage() {
 
                       {/* 评估结果 */}
                       <TabsContent value="evaluation">
-                        {bugDiagnosisEvaluation ? (
-                          <ScrollArea className="h-[600px]">
-                            <div className="prose prose-sm max-w-none p-4">
-                              <ReactMarkdown>{bugDiagnosisEvaluation}</ReactMarkdown>
+                        <div className="space-y-6">
+                          {/* 操作按钮 */}
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setShowReferenceAnswer(!showReferenceAnswer)}
+                              >
+                                <BookOpen className="h-4 w-4 mr-2" />
+                                {showReferenceAnswer ? '隐藏参考答案' : '查看参考答案'}
+                              </Button>
+                              <Button
+                                variant={selectedBugCase?.isFavorite ? 'default' : 'outline'}
+                                size="sm"
+                                onClick={handleToggleFavorite}
+                              >
+                                <Heart className={`h-4 w-4 mr-2 ${selectedBugCase?.isFavorite ? 'fill-current' : ''}`} />
+                                {selectedBugCase?.isFavorite ? '已收藏' : '收藏案例'}
+                              </Button>
                             </div>
-                          </ScrollArea>
-                        ) : (
-                          <div className="text-center py-12 text-gray-500">
-                            <Target className="h-12 w-12 mx-auto mb-4 text-gray-300" />
-                            <p>请先提交你的分析，等待AI评估</p>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={startEditAnswer}
+                              className="text-gray-500"
+                            >
+                              <Edit className="h-4 w-4 mr-2" />
+                              编辑答案
+                            </Button>
                           </div>
-                        )}
+
+                          {/* AI评估结果 */}
+                          {bugDiagnosisEvaluation ? (
+                            <Card>
+                              <CardHeader className="pb-2">
+                                <CardTitle className="text-base flex items-center gap-2">
+                                  <Target className="h-4 w-4 text-green-500" />
+                                  AI评估结果
+                                </CardTitle>
+                              </CardHeader>
+                              <CardContent>
+                                <ScrollArea className="h-[300px]">
+                                  <div className="prose prose-sm max-w-none">
+                                    <ReactMarkdown>{bugDiagnosisEvaluation}</ReactMarkdown>
+                                  </div>
+                                </ScrollArea>
+                              </CardContent>
+                            </Card>
+                          ) : (
+                            <div className="text-center py-8 text-gray-500 border rounded-lg">
+                              <Target className="h-10 w-10 mx-auto mb-3 text-gray-300" />
+                              <p>请先提交你的分析，等待AI评估</p>
+                            </div>
+                          )}
+
+                          {/* 参考答案 */}
+                          {showReferenceAnswer && selectedBugCase && (
+                            <Card className="border-blue-200 bg-blue-50/50">
+                              <CardHeader className="pb-2">
+                                <CardTitle className="text-base flex items-center gap-2">
+                                  <BookOpen className="h-4 w-4 text-blue-500" />
+                                  参考答案
+                                  {selectedBugCase.isEdited && (
+                                    <Badge variant="outline" className="text-xs">已编辑</Badge>
+                                  )}
+                                </CardTitle>
+                              </CardHeader>
+                              <CardContent>
+                                {isAdminMode ? (
+                                  <div className="space-y-4">
+                                    <div>
+                                      <label className="block text-sm font-medium mb-1">可能原因（每行一个）</label>
+                                      <Textarea
+                                        value={editingAnswer.possibleCauses}
+                                        onChange={(e) => setEditingAnswer(prev => ({ ...prev, possibleCauses: e.target.value }))}
+                                        rows={4}
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-sm font-medium mb-1">排查步骤（每行一个）</label>
+                                      <Textarea
+                                        value={editingAnswer.investigateSteps}
+                                        onChange={(e) => setEditingAnswer(prev => ({ ...prev, investigateSteps: e.target.value }))}
+                                        rows={4}
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-sm font-medium mb-1">根因分析</label>
+                                      <Textarea
+                                        value={editingAnswer.rootCause}
+                                        onChange={(e) => setEditingAnswer(prev => ({ ...prev, rootCause: e.target.value }))}
+                                        rows={2}
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-sm font-medium mb-1">解决方案</label>
+                                      <Textarea
+                                        value={editingAnswer.solution}
+                                        onChange={(e) => setEditingAnswer(prev => ({ ...prev, solution: e.target.value }))}
+                                        rows={2}
+                                      />
+                                    </div>
+                                    <div className="flex justify-end gap-2">
+                                      <Button variant="outline" onClick={() => setIsAdminMode(false)}>取消</Button>
+                                      <Button onClick={handleUpdateAnswer}>保存修改</Button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-4 text-sm">
+                                    <div>
+                                      <h4 className="font-medium text-gray-700 mb-1">可能原因：</h4>
+                                      <ul className="list-disc list-inside text-gray-600">
+                                        {selectedBugCase.reference.causes.map((cause: string, i: number) => (
+                                          <li key={i}>{cause}</li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                    <div>
+                                      <h4 className="font-medium text-gray-700 mb-1">排查过程：</h4>
+                                      <p className="text-gray-600 whitespace-pre-wrap">{selectedBugCase.reference.investigateProcess}</p>
+                                    </div>
+                                    {selectedBugCase.reference.solution && (
+                                      <div>
+                                        <h4 className="font-medium text-gray-700 mb-1">解决方案：</h4>
+                                        <p className="text-gray-600 whitespace-pre-wrap">{selectedBugCase.reference.solution}</p>
+                                      </div>
+                                    )}
+                                    {selectedBugCase.reference.keyPoints && selectedBugCase.reference.keyPoints.length > 0 && (
+                                      <div>
+                                        <h4 className="font-medium text-gray-700 mb-1">关键学习点：</h4>
+                                        <ul className="list-disc list-inside text-gray-600">
+                                          {selectedBugCase.reference.keyPoints.map((point: string, i: number) => (
+                                            <li key={i}>{point}</li>
+                                          ))}
+                                        </ul>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </CardContent>
+                            </Card>
+                          )}
+
+                          {/* 用户笔记 */}
+                          <Card>
+                            <CardHeader className="pb-2">
+                              <CardTitle className="text-base flex items-center gap-2">
+                                <Edit className="h-4 w-4 text-purple-500" />
+                                我的笔记
+                              </CardTitle>
+                              <CardDescription>记录你的学习心得和总结</CardDescription>
+                            </CardHeader>
+                            <CardContent>
+                              <Textarea
+                                placeholder="记录你对这个案例的学习心得、排查经验、注意事项..."
+                                value={userNotes}
+                                onChange={(e) => setUserNotes(e.target.value)}
+                                rows={4}
+                              />
+                              <div className="flex justify-end mt-2">
+                                <Button size="sm" onClick={handleSaveNotes}>
+                                  <Save className="h-4 w-4 mr-2" />
+                                  保存笔记
+                                </Button>
+                              </div>
+                              {selectedBugCase?.userNotes && (
+                                <div className="mt-4 p-3 bg-gray-50 rounded-lg">
+                                  <p className="text-xs text-gray-500 mb-1">已保存的笔记：</p>
+                                  <p className="text-sm text-gray-700 whitespace-pre-wrap">{selectedBugCase.userNotes}</p>
+                                </div>
+                              )}
+                            </CardContent>
+                          </Card>
+                        </div>
                       </TabsContent>
                     </Tabs>
                   </CardContent>

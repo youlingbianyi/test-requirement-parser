@@ -207,6 +207,15 @@ export interface BugCase {
   updatedAt: number;
   practiceCount: number;            // 练习次数
   avgScore?: number;                // 平均得分
+  
+  // 用户标注
+  userNotes?: string;               // 用户笔记/心得
+  isFavorite?: boolean;             // 是否收藏
+  
+  // 管理员编辑
+  isEdited?: boolean;               // 参考答案是否被编辑过
+  editedBy?: string;                // 编辑者标识
+  editedAt?: number;                // 编辑时间
 }
 
 // 缺陷诊断训练记录
@@ -1767,6 +1776,118 @@ export async function deleteBugCase(id: string): Promise<void> {
 
     request.onsuccess = () => resolve();
     request.onerror = () => reject(new Error('删除案例失败'));
+  });
+}
+
+/**
+ * 更新用户笔记
+ */
+export async function updateBugCaseNotes(id: string, notes: string): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const getRequest = store.get(id);
+
+    getRequest.onsuccess = () => {
+      const record = getRequest.result;
+      if (!record) {
+        reject(new Error('案例不存在'));
+        return;
+      }
+
+      const updated = {
+        ...record,
+        userNotes: notes,
+        updatedAt: Date.now(),
+      };
+
+      const putRequest = store.put(updated);
+      putRequest.onsuccess = () => resolve();
+      putRequest.onerror = () => reject(new Error('更新笔记失败'));
+    };
+    getRequest.onerror = () => reject(new Error('获取案例失败'));
+  });
+}
+
+/**
+ * 切换案例收藏状态
+ */
+export async function toggleBugCaseFavorite(id: string): Promise<boolean> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const getRequest = store.get(id);
+
+    getRequest.onsuccess = () => {
+      const record = getRequest.result;
+      if (!record) {
+        reject(new Error('案例不存在'));
+        return;
+      }
+
+      const newFavoriteState = !record.isFavorite;
+      const updated = {
+        ...record,
+        isFavorite: newFavoriteState,
+        updatedAt: Date.now(),
+      };
+
+      const putRequest = store.put(updated);
+      putRequest.onsuccess = () => resolve(newFavoriteState);
+      putRequest.onerror = () => reject(new Error('更新收藏状态失败'));
+    };
+    getRequest.onerror = () => reject(new Error('获取案例失败'));
+  });
+}
+
+/**
+ * 更新参考答案（管理员功能）
+ */
+export async function updateBugCaseAnswer(
+  id: string, 
+  answer: {
+    possibleCauses?: string[];
+    investigateSteps?: string[];
+    rootCause?: string;
+    solution?: string;
+  },
+  editor?: string
+): Promise<void> {
+  const db = await initDB();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([BUG_CASE_STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(BUG_CASE_STORE_NAME);
+    const getRequest = store.get(id);
+
+    getRequest.onsuccess = () => {
+      const record = getRequest.result;
+      if (!record) {
+        reject(new Error('案例不存在'));
+        return;
+      }
+
+      const updated = {
+        ...record,
+        referenceAnswer: {
+          ...record.referenceAnswer,
+          ...answer,
+        },
+        isEdited: true,
+        editedBy: editor || 'admin',
+        editedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+
+      const putRequest = store.put(updated);
+      putRequest.onsuccess = () => resolve();
+      putRequest.onerror = () => reject(new Error('更新参考答案失败'));
+    };
+    getRequest.onerror = () => reject(new Error('获取案例失败'));
   });
 }
 
