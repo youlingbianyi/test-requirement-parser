@@ -10,6 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { 
   FileText, 
   Image as ImageIcon, 
@@ -44,7 +45,8 @@ import {
   FolderOpen,
   Filter,
   Package,
-  BookOpen
+  BookOpen,
+  Sparkles
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { AVAILABLE_MODELS, getModelConfig, getCostLevelText, getSpeedLevelText } from '@/lib/models';
@@ -113,6 +115,17 @@ export default function Home() {
   const [showCaseReview, setShowCaseReview] = useState(false);
   const [qualityChecking, setQualityChecking] = useState(false);
   const [caseReviewing, setCaseReviewing] = useState(false);
+
+  // 智能识别状态
+  const [smartMode, setSmartMode] = useState(true); // 默认开启智能模式
+  const [analyzingDocuments, setAnalyzingDocuments] = useState(false);
+  const [documentAnalysis, setDocumentAnalysis] = useState<{
+    documentTypes: { type: string; confidence: number; indicators: string[] }[];
+    recommendedMode: { mode: string; reason: string };
+    detectedRules: { category: string; rule: string; testPoints: string[] }[];
+    testFocus: { primaryAreas: string[]; suggestedTestCount: number; riskPoints: string[] };
+    imageInsights?: { imageUrl: string; description: string; relatedText: string }[];
+  } | null>(null);
 
   // 文件列表展开状态
   const [documentsExpanded, setDocumentsExpanded] = useState(true);
@@ -295,6 +308,47 @@ export default function Home() {
     }
   };
 
+  // 智能识别文档
+  const analyzeDocuments = async () => {
+    if (documentFiles.length === 0 && imageFiles.length === 0) {
+      alert('请先上传文档或图片');
+      return;
+    }
+
+    setAnalyzingDocuments(true);
+    setDocumentAnalysis(null);
+
+    try {
+      // 上传文件
+      const { documentUrls, imageUrls } = await uploadFiles();
+
+      // 调用智能识别API
+      const response = await fetch('/api/analyze-document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          documentUrls,
+          imageUrls,
+          modelId: selectedModels[0],
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error('智能识别失败');
+      }
+
+      const data = await response.json();
+      if (data.success && data.result) {
+        setDocumentAnalysis(data.result);
+      }
+    } catch (error) {
+      console.error('智能识别错误:', error);
+      alert('智能识别失败，请重试');
+    } finally {
+      setAnalyzingDocuments(false);
+    }
+  };
+
   // 开始分析
   const startAnalysis = async () => {
     if (selectedModels.length === 0) {
@@ -336,10 +390,12 @@ export default function Home() {
               body: JSON.stringify({
                 documentUrls,
                 imageUrls,
-                testMode,
+                testMode: smartMode ? 'smart' : testMode,
                 modelId,
                 selectedOutputs,
                 projectName,
+                skipAnalysis: !smartMode, // 如果不是智能模式，跳过识别
+                analysisResult: documentAnalysis, // 传入已有的识别结果
               }),
             });
 
@@ -921,6 +977,127 @@ export default function Home() {
                 )}
               </CardContent>
             </Card>
+
+            {/* 智能识别开关 */}
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-500" />
+                  智能识别模式
+                </CardTitle>
+                <CardDescription>
+                  自动识别文档类型，智能生成测试策略
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm">启用智能识别</span>
+                  <Switch
+                    checked={smartMode}
+                    onCheckedChange={setSmartMode}
+                  />
+                </div>
+                {smartMode && (documentFiles.length > 0 || imageFiles.length > 0) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full"
+                    onClick={analyzeDocuments}
+                    disabled={analyzingDocuments}
+                  >
+                    {analyzingDocuments ? (
+                      <>
+                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                        识别中...
+                      </>
+                    ) : (
+                      <>
+                        <Search className="w-4 h-4 mr-2" />
+                        开始识别
+                      </>
+                    )}
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* 智能识别结果 */}
+            {documentAnalysis && (
+              <Card className="border-green-200 bg-green-50/50 dark:border-green-800 dark:bg-green-900/10">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <CheckCircle className="w-4 h-4 text-green-500" />
+                    识别结果
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {/* 文档类型 */}
+                  <div>
+                    <div className="text-xs text-slate-500 mb-1">文档类型</div>
+                    <div className="flex flex-wrap gap-1">
+                      {documentAnalysis.documentTypes.map((dt, i) => (
+                        <Badge key={i} variant="secondary" className="text-xs">
+                          {dt.type === 'api' ? '接口文档' :
+                           dt.type === 'requirement' ? '需求文档' :
+                           dt.type === 'database' ? '数据库设计' :
+                           dt.type === 'ui_spec' ? 'UI规范' :
+                           dt.type === 'workflow' ? '流程文档' :
+                           dt.type === 'mixed' ? '混合文档' : '未知类型'}
+                          <span className="ml-1 text-green-600">({dt.confidence}%)</span>
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 推荐测试模式 */}
+                  <div>
+                    <div className="text-xs text-slate-500 mb-1">推荐测试模式</div>
+                    <Badge className="bg-indigo-100 text-indigo-700 dark:bg-indigo-900 dark:text-indigo-300">
+                      {documentAnalysis.recommendedMode.mode === 'api_only' ? '纯接口测试' :
+                       documentAnalysis.recommendedMode.mode === 'ui_only' ? '纯UI测试' :
+                       documentAnalysis.recommendedMode.mode === 'mixed' ? '混合测试' : '通用测试'}
+                    </Badge>
+                    <p className="text-xs text-slate-500 mt-1">{documentAnalysis.recommendedMode.reason}</p>
+                  </div>
+
+                  {/* 检测到的测试规则 */}
+                  {documentAnalysis.detectedRules.length > 0 && (
+                    <div>
+                      <div className="text-xs text-slate-500 mb-1">检测到 {documentAnalysis.detectedRules.length} 条测试规则</div>
+                      <div className="space-y-1 max-h-32 overflow-y-auto">
+                        {documentAnalysis.detectedRules.slice(0, 5).map((rule, i) => (
+                          <div key={i} className="text-xs p-1.5 bg-white dark:bg-slate-800 rounded">
+                            <span className="font-medium">{rule.category}</span>: {rule.rule}
+                          </div>
+                        ))}
+                        {documentAnalysis.detectedRules.length > 5 && (
+                          <div className="text-xs text-slate-400 text-center">
+                            还有 {documentAnalysis.detectedRules.length - 5} 条规则...
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 测试重点 */}
+                  {documentAnalysis.testFocus && (
+                    <div>
+                      <div className="text-xs text-slate-500 mb-1">建议测试用例数</div>
+                      <span className="text-lg font-bold text-indigo-600">{documentAnalysis.testFocus.suggestedTestCount}</span>
+                      <span className="text-xs text-slate-500 ml-1">个</span>
+                      {documentAnalysis.testFocus.riskPoints.length > 0 && (
+                        <div className="mt-2">
+                          <div className="text-xs text-red-500 mb-1">⚠️ 风险点</div>
+                          <div className="text-xs text-slate-600 dark:text-slate-400">
+                            {documentAnalysis.testFocus.riskPoints.slice(0, 3).join('、')}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
 
             {/* 输出物选择 */}
             <Card>
