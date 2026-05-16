@@ -283,8 +283,12 @@ export default function Home() {
     setUploadProgress(0);
 
     const formData = new FormData();
-    documentFiles.forEach(f => formData.append('documents', f.file));
-    imageFiles.forEach(f => formData.append('images', f.file));
+    // 使用后端期望的格式
+    formData.append('documentCount', documentFiles.length.toString());
+    formData.append('imageCount', imageFiles.length.toString());
+    
+    documentFiles.forEach((f, i) => formData.append(`document_${i}`, f.file));
+    imageFiles.forEach((f, i) => formData.append(`image_${i}`, f.file));
 
     try {
       const response = await fetch('/api/upload', {
@@ -333,17 +337,20 @@ export default function Home() {
         }),
       });
 
+      const data = await response.json();
+      
       if (!response.ok) {
-        throw new Error('智能识别失败');
+        throw new Error(data.details || data.error || '智能识别失败');
       }
 
-      const data = await response.json();
       if (data.success && data.result) {
         setDocumentAnalysis(data.result);
+      } else {
+        throw new Error('识别结果格式异常');
       }
     } catch (error) {
       console.error('智能识别错误:', error);
-      alert('智能识别失败，请重试');
+      alert(`智能识别失败: ${error instanceof Error ? error.message : '请重试'}`);
     } finally {
       setAnalyzingDocuments(false);
     }

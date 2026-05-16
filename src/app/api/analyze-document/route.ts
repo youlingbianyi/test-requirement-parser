@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { LLMClient, FetchClient, Config, HeaderUtils } from 'coze-coding-dev-sdk';
 
-// 定义消息内容类型
+// 定义消息内容类型（与analyze/route.ts保持一致）
 interface ContentPart {
-  type: 'text' | 'image_url';
+  type: 'text' | 'image_url' | 'video_url';
   text?: string;
   image_url?: {
     url: string;
     detail?: 'high' | 'low';
+  };
+  video_url?: {
+    url: string;
+    fps?: number | null;
   };
 }
 
@@ -211,9 +215,15 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { documentUrls = [], imageUrls = [], modelId } = body;
 
+    console.log('[analyze-document] 请求参数:', { 
+      documentUrls: documentUrls?.length || 0, 
+      imageUrls: imageUrls?.length || 0, 
+      modelId 
+    });
+
     if (!documentUrls?.length && !imageUrls?.length) {
       return NextResponse.json(
-        { error: '请提供文档或图片' },
+        { error: '请提供文档或图片', success: false },
         { status: 400 }
       );
     }
@@ -242,7 +252,10 @@ export async function POST(request: NextRequest) {
 
       for (let i = 0; i < documentUrls.length; i++) {
         try {
+          console.log(`[analyze-document] 解析文档 ${i + 1}:`, documentUrls[i]);
           const fetchResponse = await fetchClient.fetch(documentUrls[i]);
+          
+          console.log(`[analyze-document] 文档 ${i + 1} 解析结果:`, fetchResponse.status_code);
           
           if (fetchResponse.status_code === 0) {
             messageContent.push({
