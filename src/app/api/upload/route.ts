@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { S3Storage, HeaderUtils } from 'coze-coding-dev-sdk';
+import { S3Storage } from 'coze-coding-dev-sdk';
+import AdmZip from 'adm-zip';
 
 export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
     
-    const document = formData.get('document') as File | null;
+    const documentCount = parseInt(formData.get('documentCount') as string) || 0;
     const imageCount = parseInt(formData.get('imageCount') as string) || 0;
     
     // 初始化存储
@@ -17,54 +18,131 @@ export async function POST(request: NextRequest) {
       region: 'cn-beijing',
     });
 
-    let documentKey: string | null = null;
-    let documentUrl: string | null = null;
+    const documentUrls: string[] = [];
     const imageUrls: string[] = [];
 
-    // 上传文档
-    if (document && document.size > 0) {
-      const buffer = Buffer.from(await document.arrayBuffer());
-      const fileName = document.name || 'document';
-      
-      documentKey = await storage.uploadFile({
-        fileContent: buffer,
-        fileName: `documents/${Date.now()}_${fileName}`,
-        contentType: document.type || 'application/octet-stream',
-      });
+    // 处理文档文件（支持多文件和压缩包）
+    for (let i = 0; i < documentCount; i++) {
+      const file = formData.get(`document_${i}`) as File | null;
+      if (!file || file.size === 0) continue;
 
-      documentUrl = await storage.generatePresignedUrl({
-        key: documentKey,
-        expireTime: 3600, // 1小时有效期
-      });
-    }
+      // 检查是否是压缩包
+      if (/\.(zip|rar|7z)$/i.test(file.name)) {
+        try {
+          // 解压压缩包
+          const buffer = Buffer.from(await file.arrayBuffer());
+          const zip = new AdmZip(buffer);
+          const entries = zip.getEntries();
 
-    // 上传图片
-    for (let i = 0; i < imageCount; i++) {
-      const image = formData.get(`image_${i}`) as File | null;
-      if (image && image.size > 0) {
-        const buffer = Buffer.from(await image.arrayBuffer());
-        const fileName = image.name || `image_${i}.jpg`;
+          for (const entry of entries) {
+            if (entry.isDirectory) continue;
+            
+            const entryName = entry.entryName.toLowerCase();
+            // 只处理文档文件
+            if (/\.(pdf|doc|docx|txt|md|markdown)$/i.test(entryName)) {
+              const content = entry.getData();
+              const fileName = entry.entryName;
+              
+              const key = await storage.uploadFile({
+                fileContent: content,
+                fileName: `documents/${Date.now()}_${fileName}`,
+                contentType: getContentType(fileName),
+              });
+
+              const url = await storage.generatePresignedUrl({
+                key,
+                expireTime: 3600,
+              });
+
+              documentUrls.push(url);
+            }
+          }
+        } catch (err) {
+          console.error('解压文档压缩包失败:', err);
+        }
+      } else {
+        // 普通文档文件
+        const buffer = Buffer.from(await file.arrayBuffer());
         
-        const imageKey = await storage.uploadFile({
+        const key = await storage.uploadFile({
           fileContent: buffer,
-          fileName: `images/${Date.now()}_${fileName}`,
-          contentType: image.type || 'image/jpeg',
+          fileName: `documents/${Date.now()}_${file.name}`,
+          contentType: file.type || 'application/octet-stream',
         });
 
-        const imageUrl = await storage.generatePresignedUrl({
-          key: imageKey,
+        const url = await storage.generatePresignedUrl({
+          key,
           expireTime: 3600,
         });
 
-        imageUrls.push(imageUrl);
+        documentUrls.push(url);
+      }
+    }
+
+    // 处理图片文件（支持多文件和压缩包）
+    for (let i = 0; i < imageCount; i++) {
+      const file = formData.get(`image_${i}`) as File | null;
+      if (!file || file.size === 0) continue;
+
+      // 检查是否是压缩包
+      if (/\.(zip|rar|7z)$/i.test(file.name)) {
+        try {
+          // 解压压缩包
+          const buffer = Buffer.from(await file.arrayBuffer());
+          const zip = new AdmZip(buffer);
+          const entries = zip.getEntries();
+
+          for (const entry of entries) {
+            if (entry.isDirectory) continue;
+            
+            const entryName = entry.entryName.toLowerCase();
+            // 只处理图片文件
+            if (/\.(png|jpg|jpeg|gif|webp|bmp)$/i.test(entryName)) {
+              const content = entry.getData();
+              const fileName = entry.entryName;
+              
+              const key = await storage.uploadFile({
+                fileContent: content,
+                fileName: `images/${Date.now()}_${fileName}`,
+                contentType: getContentType(fileName),
+              });
+
+              const url = await storage.generatePresignedUrl({
+                key,
+                expireTime: 3600,
+              });
+
+              imageUrls.push(url);
+            }
+          }
+        } catch (err) {
+          console.error('解压图片压缩包失败:', err);
+        }
+      } else if (file.type.startsWith('image/')) {
+        // 普通图片文件
+        const buffer = Buffer.from(await file.arrayBuffer());
+        
+        const key = await storage.uploadFile({
+          fileContent: buffer,
+          fileName: `images/${Date.now()}_${file.name}`,
+          contentType: file.type || 'image/jpeg',
+        });
+
+        const url = await storage.generatePresignedUrl({
+          key,
+          expireTime: 3600,
+        });
+
+        imageUrls.push(url);
       }
     }
 
     return NextResponse.json({
       success: true,
-      documentKey,
-      documentUrl,
+      documentUrls,
       imageUrls,
+      documentCount: documentUrls.length,
+      imageCount: imageUrls.length,
     });
 
   } catch (error) {
@@ -74,4 +152,24 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+// 获取文件MIME类型
+function getContentType(fileName: string): string {
+  const ext = fileName.split('.').pop()?.toLowerCase();
+  const mimeTypes: Record<string, string> = {
+    'pdf': 'application/pdf',
+    'doc': 'application/msword',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'txt': 'text/plain',
+    'md': 'text/markdown',
+    'markdown': 'text/markdown',
+    'png': 'image/png',
+    'jpg': 'image/jpeg',
+    'jpeg': 'image/jpeg',
+    'gif': 'image/gif',
+    'webp': 'image/webp',
+    'bmp': 'image/bmp',
+  };
+  return mimeTypes[ext || ''] || 'application/octet-stream';
 }

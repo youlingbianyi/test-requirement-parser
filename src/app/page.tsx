@@ -5,7 +5,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { 
   FileText, 
   Image as ImageIcon, 
@@ -16,7 +15,8 @@ import {
   Download,
   Copy,
   CheckCircle,
-  AlertCircle
+  AlertCircle,
+  FileArchive
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
@@ -24,10 +24,11 @@ interface UploadedFile {
   file: File;
   preview?: string;
   type: 'document' | 'image';
+  isArchive?: boolean; // 是否是压缩包
 }
 
 export default function Home() {
-  const [documentFile, setDocumentFile] = useState<UploadedFile | null>(null);
+  const [documentFiles, setDocumentFiles] = useState<UploadedFile[]>([]);
   const [imageFiles, setImageFiles] = useState<UploadedFile[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -36,43 +37,79 @@ export default function Home() {
   const [error, setError] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
-  // 处理文档上传
+  // 处理文档上传（支持多文件）
   const handleDocumentUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const validTypes = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown'];
-      if (!validTypes.includes(file.type) && !file.name.match(/\.(pdf|doc|docx|txt|md|markdown)$/i)) {
-        setError('请上传 PDF、Word、TXT 或 Markdown 格式的文档');
-        return;
-      }
-      setDocumentFile({ file, type: 'document' });
-      setError('');
-    }
-  }, []);
-
-  // 处理图片上传
-  const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const validFiles = files.filter(file => file.type.startsWith('image/'));
-    
-    if (validFiles.length !== files.length) {
-      setError('部分文件不是有效的图片格式');
+    if (files.length === 0) return;
+
+    const validExtensions = /\.(pdf|doc|docx|txt|md|markdown|zip|rar|7z)$/i;
+    const validFiles: UploadedFile[] = [];
+    const invalidFiles: string[] = [];
+
+    files.forEach(file => {
+      if (validExtensions.test(file.name)) {
+        const isArchive = /\.(zip|rar|7z)$/i.test(file.name);
+        validFiles.push({ file, type: 'document', isArchive });
+      } else {
+        invalidFiles.push(file.name);
+      }
+    });
+
+    if (invalidFiles.length > 0) {
+      setError(`以下文件格式不支持: ${invalidFiles.join(', ')}`);
     } else {
       setError('');
     }
-    
-    const newImages = validFiles.map(file => ({
-      file,
-      preview: URL.createObjectURL(file),
-      type: 'image' as const
-    }));
-    
-    setImageFiles(prev => [...prev, ...newImages]);
+
+    setDocumentFiles(prev => [...prev, ...validFiles]);
+    // 重置 input
+    e.target.value = '';
+  }, []);
+
+  // 处理图片上传（支持多文件和压缩包）
+  const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    const validFiles: UploadedFile[] = [];
+    const invalidFiles: string[] = [];
+
+    files.forEach(file => {
+      if (file.type.startsWith('image/')) {
+        validFiles.push({
+          file,
+          preview: URL.createObjectURL(file),
+          type: 'image'
+        });
+      } else if (/\.(zip|rar|7z)$/i.test(file.name)) {
+        validFiles.push({
+          file,
+          type: 'image',
+          isArchive: true
+        });
+      } else {
+        invalidFiles.push(file.name);
+      }
+    });
+
+    if (invalidFiles.length > 0) {
+      setError(`以下文件格式不支持: ${invalidFiles.join(', ')}`);
+    } else {
+      setError('');
+    }
+
+    setImageFiles(prev => [...prev, ...validFiles]);
+    // 重置 input
+    e.target.value = '';
   }, []);
 
   // 移除文档
-  const removeDocument = useCallback(() => {
-    setDocumentFile(null);
+  const removeDocument = useCallback((index: number) => {
+    setDocumentFiles(prev => {
+      const newFiles = [...prev];
+      newFiles.splice(index, 1);
+      return newFiles;
+    });
   }, []);
 
   // 移除图片
@@ -87,20 +124,33 @@ export default function Home() {
     });
   }, []);
 
+  // 清空所有文档
+  const clearDocuments = useCallback(() => {
+    setDocumentFiles([]);
+  }, []);
+
+  // 清空所有图片
+  const clearImages = useCallback(() => {
+    imageFiles.forEach(img => {
+      if (img.preview) URL.revokeObjectURL(img.preview);
+    });
+    setImageFiles([]);
+  }, [imageFiles]);
+
   // 确定测试模式
   const getTestMode = useCallback(() => {
-    const hasDocument = !!documentFile;
+    const hasDocuments = documentFiles.length > 0;
     const hasImages = imageFiles.length > 0;
     
-    if (hasDocument && hasImages) return 'UI+接口混合测试';
-    if (hasDocument) return '纯接口测试';
+    if (hasDocuments && hasImages) return 'UI+接口混合测试';
+    if (hasDocuments) return '纯接口测试';
     if (hasImages) return '纯UI功能测试';
     return '通用默认模式';
-  }, [documentFile, imageFiles]);
+  }, [documentFiles, imageFiles]);
 
   // 开始分析
   const startAnalysis = useCallback(async () => {
-    if (!documentFile && imageFiles.length === 0) {
+    if (documentFiles.length === 0 && imageFiles.length === 0) {
       setError('请至少上传一个文件（文档或图片）');
       return;
     }
@@ -114,27 +164,29 @@ export default function Home() {
     try {
       const formData = new FormData();
       
-      if (documentFile) {
-        formData.append('document', documentFile.file);
-      }
+      // 上传多个文档
+      documentFiles.forEach((doc, index) => {
+        formData.append(`document_${index}`, doc.file);
+      });
+      formData.append('documentCount', documentFiles.length.toString());
       
+      // 上传多个图片/压缩包
       imageFiles.forEach((img, index) => {
         formData.append(`image_${index}`, img.file);
       });
-      
       formData.append('imageCount', imageFiles.length.toString());
 
       // 模拟进度更新
       const progressInterval = setInterval(() => {
         setProgress(prev => {
           if (prev >= 90) return prev;
-          return prev + Math.random() * 10;
+          return prev + Math.random() * 8;
         });
       }, 500);
 
       // 第一步：上传文件
       setProgressText('上传文件中...');
-      setProgress(10);
+      setProgress(5);
 
       const uploadResponse = await fetch('/api/upload', {
         method: 'POST',
@@ -142,7 +194,8 @@ export default function Home() {
       });
 
       if (!uploadResponse.ok) {
-        throw new Error('文件上传失败');
+        const errData = await uploadResponse.json();
+        throw new Error(errData.details || '文件上传失败');
       }
 
       const uploadData = await uploadResponse.json();
@@ -156,8 +209,7 @@ export default function Home() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          documentKey: uploadData.documentKey,
-          documentUrl: uploadData.documentUrl,
+          documentUrls: uploadData.documentUrls,
           imageUrls: uploadData.imageUrls,
           testMode: getTestMode(),
         }),
@@ -185,7 +237,7 @@ export default function Home() {
           const chunk = decoder.decode(value, { stream: true });
           result += chunk;
           setAnalysisResult(result);
-          setProgress(50 + (result.length / 100));
+          setProgress(50 + Math.min(result.length / 50, 48));
         }
       }
 
@@ -197,7 +249,7 @@ export default function Home() {
     } finally {
       setIsAnalyzing(false);
     }
-  }, [documentFile, imageFiles, getTestMode]);
+  }, [documentFiles, imageFiles, getTestMode]);
 
   // 复制结果
   const copyResult = useCallback(async () => {
@@ -217,6 +269,13 @@ export default function Home() {
     URL.revokeObjectURL(url);
   }, [analysisResult]);
 
+  // 格式化文件大小
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  };
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-950 dark:to-slate-900">
       <div className="container mx-auto px-4 py-8 max-w-7xl">
@@ -233,68 +292,107 @@ export default function Home() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* 左侧：上传区域 */}
           <div className="space-y-6">
-            {/* 文档上传区 */}
+            {/* 文档上传区 - 支持多文件 */}
             <Card className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-primary/50 transition-colors">
               <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-primary" />
-                  需求/接口文档
-                </CardTitle>
-                <CardDescription>
-                  支持 PDF、Word、TXT、Markdown 格式
-                </CardDescription>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <FileText className="w-5 h-5 text-primary" />
+                      需求/接口文档
+                    </CardTitle>
+                    <CardDescription>
+                      支持 PDF、Word、TXT、Markdown，可上传多个文件或压缩包
+                    </CardDescription>
+                  </div>
+                  {documentFiles.length > 0 && (
+                    <Button variant="ghost" size="sm" onClick={clearDocuments}>
+                      清空
+                    </Button>
+                  )}
+                </div>
               </CardHeader>
               <CardContent>
-                {documentFile ? (
-                  <div className="flex items-center justify-between p-3 bg-primary/5 rounded-lg">
-                    <div className="flex items-center gap-2">
-                      <FileCheck className="w-5 h-5 text-green-600" />
-                      <span className="text-sm font-medium truncate max-w-[200px]">
-                        {documentFile.file.name}
-                      </span>
-                    </div>
-                    <Button variant="ghost" size="sm" onClick={removeDocument}>
-                      <X className="w-4 h-4" />
-                    </Button>
+                {documentFiles.length > 0 && (
+                  <div className="space-y-2 mb-4">
+                    {documentFiles.map((doc, index) => (
+                      <div key={index} className="flex items-center justify-between p-2 bg-primary/5 rounded-lg">
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          {doc.isArchive ? (
+                            <FileArchive className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                          ) : (
+                            <FileCheck className="w-4 h-4 text-green-600 flex-shrink-0" />
+                          )}
+                          <span className="text-sm font-medium truncate">{doc.file.name}</span>
+                          <span className="text-xs text-slate-400 flex-shrink-0">
+                            ({formatFileSize(doc.file.size)})
+                          </span>
+                        </div>
+                        <Button variant="ghost" size="sm" onClick={() => removeDocument(index)}>
+                          <X className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    ))}
                   </div>
-                ) : (
-                  <label className="flex flex-col items-center justify-center py-8 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded-lg transition-colors">
-                    <Upload className="w-10 h-10 text-slate-400 mb-2" />
-                    <span className="text-sm text-slate-600 dark:text-slate-400">
-                      点击或拖拽上传文档
-                    </span>
-                    <input
-                      type="file"
-                      className="hidden"
-                      accept=".pdf,.doc,.docx,.txt,.md,.markdown"
-                      onChange={handleDocumentUpload}
-                    />
-                  </label>
                 )}
+                <label className="flex flex-col items-center justify-center py-6 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded-lg transition-colors">
+                  <Upload className="w-8 h-8 text-slate-400 mb-2" />
+                  <span className="text-sm text-slate-600 dark:text-slate-400">
+                    点击选择文档（支持多选）
+                  </span>
+                  <span className="text-xs text-slate-400 mt-1">
+                    PDF、Word、TXT、Markdown、ZIP压缩包
+                  </span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept=".pdf,.doc,.docx,.txt,.md,.markdown,.zip,.rar,.7z"
+                    multiple
+                    onChange={handleDocumentUpload}
+                  />
+                </label>
               </CardContent>
             </Card>
 
-            {/* 图片上传区 */}
+            {/* 图片上传区 - 支持多文件和压缩包 */}
             <Card className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-primary/50 transition-colors">
               <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <ImageIcon className="w-5 h-5 text-primary" />
-                  UI原型图
-                </CardTitle>
-                <CardDescription>
-                  支持 PNG、JPG、JPEG 格式，可上传多张
-                </CardDescription>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <ImageIcon className="w-5 h-5 text-primary" />
+                      UI原型图
+                    </CardTitle>
+                    <CardDescription>
+                      支持 PNG、JPG、JPEG，可上传多张图片或压缩包
+                    </CardDescription>
+                  </div>
+                  {imageFiles.length > 0 && (
+                    <Button variant="ghost" size="sm" onClick={clearImages}>
+                      清空
+                    </Button>
+                  )}
+                </div>
               </CardHeader>
               <CardContent>
                 {imageFiles.length > 0 && (
                   <div className="grid grid-cols-3 gap-2 mb-4">
                     {imageFiles.map((img, index) => (
                       <div key={index} className="relative group">
-                        <img
-                          src={img.preview}
-                          alt={`原型图 ${index + 1}`}
-                          className="w-full h-24 object-cover rounded-lg"
-                        />
+                        {img.isArchive ? (
+                          <div className="w-full h-24 bg-amber-50 dark:bg-amber-900/20 rounded-lg flex flex-col items-center justify-center">
+                            <FileArchive className="w-8 h-8 text-amber-600" />
+                            <span className="text-xs text-amber-600 mt-1 truncate w-full text-center px-1">
+                              {img.file.name}
+                            </span>
+                          </div>
+                        ) : (
+                          <img
+                            src={img.preview}
+                            alt={`原型图 ${index + 1}`}
+                            className="w-full h-24 object-cover rounded-lg"
+                          />
+                        )}
                         <button
                           onClick={() => removeImage(index)}
                           className="absolute top-1 right-1 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity"
@@ -308,12 +406,15 @@ export default function Home() {
                 <label className="flex flex-col items-center justify-center py-6 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded-lg transition-colors">
                   <Upload className="w-8 h-8 text-slate-400 mb-2" />
                   <span className="text-sm text-slate-600 dark:text-slate-400">
-                    点击添加原型图
+                    点击添加原型图（支持多选）
+                  </span>
+                  <span className="text-xs text-slate-400 mt-1">
+                    PNG、JPG、JPEG、ZIP压缩包
                   </span>
                   <input
                     type="file"
                     className="hidden"
-                    accept="image/*"
+                    accept="image/*,.zip,.rar,.7z"
                     multiple
                     onChange={handleImageUpload}
                   />
@@ -327,13 +428,18 @@ export default function Home() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm text-slate-600 dark:text-slate-400 mb-1">当前测试模式</p>
-                    <Badge variant="secondary" className="text-base px-4 py-1">
-                      {getTestMode()}
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="secondary" className="text-base px-4 py-1">
+                        {getTestMode()}
+                      </Badge>
+                      <span className="text-xs text-slate-500">
+                        ({documentFiles.length} 文档, {imageFiles.length} 图片)
+                      </span>
+                    </div>
                   </div>
                   <Button 
                     onClick={startAnalysis} 
-                    disabled={isAnalyzing || (!documentFile && imageFiles.length === 0)}
+                    disabled={isAnalyzing || (documentFiles.length === 0 && imageFiles.length === 0)}
                     className="min-w-[120px]"
                   >
                     {isAnalyzing ? (

@@ -28,8 +28,8 @@ const SYSTEM_PROMPT = `# 角色：全自动通用测试需求解析引擎
 # 测试需求分析报告
 ## 一、上传附件&测试模式说明
 - 测试模式：【纯UI功能测试 / 纯接口测试 / UI+接口混合测试 / 通用默认模式】
-- 需求/接口文档：【已上传/未上传，采用通用默认规则】
-- UI原型图：【已上传/未上传，不解析前端交互】
+- 需求/接口文档：【已上传N份文档 / 未上传，采用通用默认规则】
+- UI原型图：【已上传N张图片 / 未上传，不解析前端交互】
 
 ## 二、需求概述
 梳理核心业务、功能范围、接口逻辑、页面用途、业务流程
@@ -63,12 +63,13 @@ const SYSTEM_PROMPT = `# 角色：全自动通用测试需求解析引擎
 2. 接口信息缺失：不强行编造接口，不输出接口测试点&接口用例
 3. 严格按照测试模式输出，不跨模式生成冗余内容
 4. 输出结构固定、格式统一，内容专业简洁，可直接交付测试工作
-5. 支持所有行业系统：电商、票务、后台管理、小程序、APP、web系统，不局限特定业务`;
+5. 支持所有行业系统：电商、票务、后台管理、小程序、APP、web系统，不局限特定业务
+6. 多份文档时，需综合所有文档内容进行分析，避免遗漏`;
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { documentUrl, imageUrls, testMode } = body;
+    const { documentUrls = [], imageUrls = [], testMode } = body;
 
     // 初始化客户端
     const config = new Config();
@@ -76,17 +77,20 @@ export async function POST(request: NextRequest) {
     const llmClient = new LLMClient(config, customHeaders);
     const fetchClient = new FetchClient(config, customHeaders);
 
-    // 1. 解析文档内容
-    let documentContent = '';
-    if (documentUrl) {
-      try {
-        const fetchResponse = await fetchClient.fetch(documentUrl);
-        if (fetchResponse.status_code === 0) {
-          const textItems = fetchResponse.content.filter(item => item.type === 'text');
-          documentContent = textItems.map(item => item.text).join('\n');
+    // 1. 解析所有文档内容
+    let allDocumentContent = '';
+    if (documentUrls && documentUrls.length > 0) {
+      for (let i = 0; i < documentUrls.length; i++) {
+        try {
+          const fetchResponse = await fetchClient.fetch(documentUrls[i]);
+          if (fetchResponse.status_code === 0) {
+            const textItems = fetchResponse.content.filter(item => item.type === 'text');
+            const docContent = textItems.map(item => item.text).join('\n');
+            allDocumentContent += `\n--- 文档 ${i + 1} ---\n${docContent}\n`;
+          }
+        } catch (err) {
+          console.error(`文档 ${i + 1} 解析失败:`, err);
         }
-      } catch (err) {
-        console.error('Document fetch error:', err);
       }
     }
 
@@ -94,10 +98,10 @@ export async function POST(request: NextRequest) {
     const messageContent: ContentPart[] = [];
 
     // 添加文档内容
-    if (documentContent) {
+    if (allDocumentContent) {
       messageContent.push({
         type: 'text',
-        text: `以下是需求/接口文档内容：\n\n${documentContent}\n\n`,
+        text: `以下是需求/接口文档内容（共${documentUrls.length}份）：\n${allDocumentContent}\n`,
       });
     }
 
@@ -124,11 +128,16 @@ export async function POST(request: NextRequest) {
     }
 
     // 添加分析指令
+    const docCount = documentUrls?.length || 0;
+    const imgCount = imageUrls?.length || 0;
+    
     messageContent.push({
       type: 'text',
-      text: `\n请根据以上${documentContent ? '文档内容' : ''}${imageUrls?.length > 0 ? '和UI原型图' : ''}，按照测试需求分析报告格式输出完整的测试分析结果。
+      text: `\n请根据以上${allDocumentContent ? docCount + '份文档内容' : ''}${imgCount > 0 ? '和' + imgCount + '张UI原型图' : ''}，按照测试需求分析报告格式输出完整的测试分析结果。
 
 当前测试模式：${testMode}
+文档数量：${docCount}
+图片数量：${imgCount}
 
 请严格按照测试需求解析引擎的角色定义和输出格式，生成完整的测试需求分析报告。`,
     });
